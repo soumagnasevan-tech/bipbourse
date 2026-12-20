@@ -363,7 +363,8 @@ def main():
               "sma": arrondi(a.get("sma20")), "bas": arrondi(a.get("bas")),
               "stop": arrondi(prix * (1 - STOP_LOSS)), "mise": reglages["mise"],
               "qte": arrondi(reglages["mise"] / prix, 5), "attention": attention,
-              "rsi": arrondi(a.get("rsi"), 1), "ts": firestore.SERVER_TIMESTAMP}
+              "rsi": arrondi(a.get("rsi"), 1), "mini": a["closes"][-40:],
+              "ts": firestore.SERVER_TIMESTAMP}
         ref.set(al)
         nouvelles.append(al)
     achats = [x for x in nouvelles if x["type"] == "achat"]
@@ -423,6 +424,7 @@ def main():
         envoyer_push(db, "☀️ Brief du matin", texte, "#marche", "brief", prefs)
         envoyer_telegram(f"☀️ Brief du matin\n{texte}")
         etat["brief_date"] = aujourdhui
+        etat["brief"] = texte
         print("Brief envoyé : " + texte)
 
     etat.update(derniere=firestore.SERVER_TIMESTAMP, lisibles=len(ok), total=len(res),
