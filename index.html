@@ -11,21 +11,35 @@
   <meta name="apple-mobile-web-app-title" content="BipBourse">
   <meta name="format-detection" content="telephone=no">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icones/icone-192.png">
-  <link rel="apple-touch-icon" href="icones/icone-180.png">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="icon" href="icones/favicon-32.png" sizes="32x32">
+  <link rel="icon" href="icones/icone-192.png" sizes="192x192">
+  <link rel="apple-touch-icon" href="icones/icone-180.png?v=2">
+  <!-- écrans de démarrage de l'iPhone (appli installée sur l'écran d'accueil) -->
+  <link rel="apple-touch-startup-image" href="icones/demarrage-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1242x2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1320x2868.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="apple-touch-startup-image" href="icones/demarrage-1080x2340.png" media="(device-width: 360px) and (device-height: 780px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <!-- Écran de chargement -->
-  <div id="chargement" class="ecran-centre">
-    <img src="icones/icone-192.png" alt="" class="logo-gros">
+  <div id="chargement" class="ecran-centre ecran-demarrage">
+    <div class="logo-onde"><i></i><i></i><i></i><img src="icones/icone-512.png?v=2" alt="" class="logo-gros"></div>
     <div class="marque"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
-    <div class="petit gris">Chargement…</div>
+    <div class="gris slogan">Ton robot d'analyse boursière</div>
+    <div class="barre-chargement"><div></div></div>
   </div>
 
   <!-- Écran de connexion -->
-  <div id="connexion" class="ecran-centre cache">
-    <img src="icones/icone-192.png" alt="" class="logo-gros">
+  <div id="connexion" class="ecran-centre ecran-demarrage cache">
+    <div class="logo-onde"><i></i><i></i><i></i><img src="icones/icone-512.png?v=2" alt="" class="logo-gros"></div>
     <div class="marque"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
     <p class="gris centre">Analyse seulement · aucun achat réel</p>
     <button id="btn-google" class="btn btn-lime btn-large">
@@ -40,7 +54,7 @@
   <div id="appli" class="cache">
     <header class="entete">
       <div class="entete-gauche">
-        <img src="icones/icone-192.png" alt="" class="logo">
+        <img src="icones/icone-192.png?v=2" alt="" class="logo">
         <div>
           <div class="marque-petite"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
           <div id="etat-bourse" class="petit"></div>
@@ -71,6 +85,6 @@
   <div id="toast" class="toast cache"></div>
   <div id="fenetre" class="fenetre-fond cache"><div class="fenetre" id="fenetre-boite"></div></div>
 
-  <script type="module" src="app.js?v=5"></script>
+  <script type="module" src="app.js?v=6"></script>
 </body>
 </html>
