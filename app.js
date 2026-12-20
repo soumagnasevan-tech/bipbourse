@@ -13,6 +13,8 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
 import { PARCOURS, GRADES, LEXIQUE, CITATIONS, VRAI_FAUX } from "./formation-contenu.js?v=15";
 
+import { RESUMES } from "./resumes.js?v=16";
+
 // ---------------------------------------------------------------- configuration
 const firebaseConfig = {
   apiKey: "AIzaSyDXRJlzhqSjfeD_QS4rbrVgCR0Yq8crSpA",
@@ -30,7 +32,7 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 15;
+const VERSION_APPLI = 16;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -600,7 +602,7 @@ PAGES.fiche = (sym) => {
     <div class="btn-groupe" style="margin-bottom:14px">
       <button class="btn ${suivie ? "actif" : ""}" data-action="suivre" data-v="${esc(sym)}" data-n="${esc(nom)}">${suivie ? "★ Suivie" : "☆ Suivre"}</button>
       <button class="btn btn-lime" data-action="acheter" data-v="${esc(sym)}" data-n="${esc(nom)}">🛒 Acheter en fictif</button>
-    </div>`;
+    </div>${carteResume(sym, nom)}`;
   if (!c) return html + `<div class="carte vide">Chargement…</div>`;
   if (c.manquant || c.erreur || c.prix == null) return html + `<div class="carte vide">Pas encore de données pour cette action.<br>Le robot les ajoutera à son prochain passage si tu la suis.</div>`;
   const d = c.devise || dev(sym);
@@ -632,6 +634,29 @@ PAGES.fiche = (sym) => {
   html += `<div class="carte"><h3>Ce que disent les indicateurs</h3>${lignes.map(([i, t]) => `<p style="margin:8px 0">${i} ${t}</p>`).join("")}<p class="petit gris">Ce n'est pas un conseil : c'est l'application de ta stratégie. C'est toi qui décides.</p></div>`;
   return html;
 };
+// ---------------------------------------------------------------- « Ce que fait l'entreprise »
+const resumesWiki = {};
+function carteResume(sym, nom) {
+  const r = RESUMES[sym];
+  if (r) return `<div class="carte resume"><div class="resume-tete"><span class="etiquette">🏢 Ce que fait l'entreprise</span><span class="pastille resume-secteur">${esc(r[0])}</span></div><p>${esc(r[1])}</p></div>`;
+  // pas dans la liste : petit résumé Wikipédia (chargé une seule fois)
+  const w = resumesWiki[sym];
+  if (w === "en cours") return `<div class="carte resume"><span class="etiquette">🏢 Ce que fait l'entreprise</span><p class="gris">Recherche d'un résumé…</p></div>`;
+  if (w === undefined) { chercherResumeWiki(sym, nom); return `<div class="carte resume"><span class="etiquette">🏢 Ce que fait l'entreprise</span><p class="gris">Recherche d'un résumé…</p></div>`; }
+  if (!w) return "";
+  return `<div class="carte resume"><span class="etiquette">🏢 Ce que fait l'entreprise</span><p>${esc(w.texte)}</p><p class="petit gris" style="margin:0">Source : <a href="${esc(w.lien)}" target="_blank" rel="noopener">Wikipédia</a></p></div>`;
+}
+async function chercherResumeWiki(sym, nom) {
+  resumesWiki[sym] = "en cours";
+  try {
+    const url = "https://fr.wikipedia.org/w/api.php?action=query&format=json&origin=*&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exsentences=2&redirects=1&generator=search&gsrlimit=1&gsrsearch=" + encodeURIComponent(nom + " entreprise");
+    const j = await (await fetch(url)).json();
+    const page = Object.values(j?.query?.pages || {})[0];
+    resumesWiki[sym] = page?.extract ? { texte: page.extract.slice(0, 400), lien: page.fullurl } : null;
+  } catch { resumesWiki[sym] = null; }
+  rafraichir();
+}
+
 function bollingerSerie(cl, n = 20, k = 2) {
   const m = [], h = [], b = [];
   for (let i = 0; i < cl.length; i++) {
