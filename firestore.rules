@@ -1,0 +1,31 @@
+rules_version = '2';
+
+// Règles de sécurité de BipBourse.
+// Seul le compte Google soumagnasevan@gmail.com peut lire les données.
+// Le robot (sur GitHub) écrit avec sa clé secrète : il n'est pas concerné par ces règles.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function cEstMoi() {
+      return request.auth != null
+        && request.auth.token.email == "soumagnasevan@gmail.com"
+        && request.auth.token.email_verified == true;
+    }
+
+    // Tout le reste (cours, alertes, marché, robot) : lecture seule pour toi.
+    match /{document=**} {
+      allow read: if cEstMoi();
+    }
+
+    // Ce que l'appli a le droit d'écrire : tes réglages, tes appareils, ton entraînement.
+    match /utilisateur/{doc} {
+      allow write: if cEstMoi();
+    }
+    match /appareils/{doc} {
+      allow write: if cEstMoi();
+    }
+    match /entrainement/moi {
+      allow write: if cEstMoi();
+    }
+  }
+}

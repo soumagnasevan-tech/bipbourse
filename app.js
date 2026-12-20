@@ -1,0 +1,717 @@
+// BipBourse — appli web (iPhone + PC). Analyse seulement : aucun achat réel.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import {
+  getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult,
+  onAuthStateChanged, signOut
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, getDoc,
+  deleteDoc, query, orderBy, limit, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+import {
+  getMessaging, getToken, onMessage, isSupported
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
+
+// ---------------------------------------------------------------- configuration
+const firebaseConfig = {
+  apiKey: "AIzaSyDXRJlzhqSjfeD_QS4rbrVgCR0Yq8crSpA",
+  authDomain: "bipbourse-a7d7c.firebaseapp.com",
+  projectId: "bipbourse-a7d7c",
+  storageBucket: "bipbourse-a7d7c.firebasestorage.app",
+  messagingSenderId: "91290447837",
+  appId: "1:91290447837:web:051b9dff7261d549d21034",
+};
+const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlCSUHzYR1o7ThXpxqbeU2uEFVmhi6Us";
+const EMAIL_AUTORISE = "soumagnasevan@gmail.com";
+const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
+const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
+const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+auth.languageCode = "fr";
+const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+
+// ---------------------------------------------------------------- pas de zoom (iPhone + PC)
+(function bloquerZoom() {
+  const stop = (e) => e.preventDefault();
+  ["gesturestart", "gesturechange", "gestureend"].forEach((t) => document.addEventListener(t, stop, { passive: false }));
+  document.addEventListener("touchmove", (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  let dernierTouch = 0;
+  document.addEventListener("touchend", (e) => {
+    const t = Date.now();
+    if (t - dernierTouch < 300 && !e.target.closest("input, textarea, select")) e.preventDefault();
+    dernierTouch = t;
+  }, { passive: false });
+  document.addEventListener("dblclick", stop, { passive: false });
+  window.addEventListener("wheel", (e) => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && ["+", "-", "=", "0", "_", "Add", "Subtract"].includes(e.key)) e.preventDefault();
+  });
+})();
+
+// ---------------------------------------------------------------- outils
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nb = (x, dec = 2) => (x == null || isNaN(x)) ? "—" : Number(x).toLocaleString("fr-FR", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+const pct = (x, dec = 1) => (x == null || isNaN(x)) ? "—" : (x > 0 ? "+" : x < 0 ? "−" : "") + nb(Math.abs(x), dec) + " %";
+const signe = (x, d = "€") => (x == null || isNaN(x)) ? "—" : (x > 0 ? "+" : x < 0 ? "−" : "") + nb(Math.abs(x)) + " " + d;
+const coul = (x) => x > 0 ? "vert" : x < 0 ? "rouge" : "gris";
+const dev = (sym) => (sym && !sym.includes(".") && !sym.startsWith("^")) ? "$" : "€";
+const aujourdhui = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
+const dateFr = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso + "T12:00:00");
+  const auj = aujourdhui();
+  const hier = new Date(Date.now() - 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
+  if (iso === auj) return "Aujourd'hui";
+  if (iso === hier) return "Hier";
+  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+};
+const heure = (ts) => ts?.toDate ? ts.toDate().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" }) : "";
+const ilYa = (ts) => {
+  if (!ts?.toDate) return "jamais";
+  const m = Math.round((Date.now() - ts.toDate().getTime()) / 60000);
+  if (m < 1) return "à l'instant";
+  if (m < 60) return `il y a ${m} min`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `il y a ${h} h`;
+  return `le ${ts.toDate().toLocaleDateString("fr-FR")} à ${heure(ts)}`;
+};
+function fraisOrdre(montant, mode) {
+  if (mode === "aucun") return 0;
+  if (mode === "pct") return Math.max(montant * 0.005, 1.99);
+  return 1;
+}
+function toast(texte, ms = 3500) {
+  const t = $("#toast");
+  t.innerHTML = texte;
+  t.classList.remove("cache");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("cache"), ms);
+}
+function ouvrirFenetre(html) {
+  $("#fenetre-boite").innerHTML = html;
+  $("#fenetre").classList.remove("cache");
+}
+function fermerFenetre() { $("#fenetre").classList.add("cache"); }
+$("#fenetre").addEventListener("click", (e) => { if (e.target.id === "fenetre" || e.target.closest("[data-fermer]")) fermerFenetre(); });
+
+function etatBourse() {
+  const p = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" }));
+  const h = p.getHours() + p.getMinutes() / 60, j = p.getDay();
+  const ouverte = j >= 1 && j <= 5 && h >= 9 && h < 17.5;
+  $("#etat-bourse").innerHTML = ouverte ? '<span class="lime">● Bourse de Paris ouverte</span>' : '<span class="gris">○ Bourse de Paris fermée</span>';
+}
+
+// ---------------------------------------------------------------- données (temps réel)
+const D = {
+  univers: [], moi: {}, entrMoi: null, entrRobot: null, marche: null, alertes: [], etat: null,
+  cours: {}, utilisateur: null,
+};
+const abonnements = [];
+const coursAbos = {};
+let rendreProgramme = null;
+function rafraichir() {
+  if (rendreProgramme) return;
+  rendreProgramme = requestAnimationFrame(() => { rendreProgramme = null; rendre(); });
+}
+function suivreCours(sym) {
+  if (!sym || coursAbos[sym]) return;
+  coursAbos[sym] = onSnapshot(doc(db, "cours", sym.replace("/", "_")), (s) => {
+    D.cours[sym] = s.exists() ? s.data() : { manquant: true };
+    rafraichir();
+  }, () => {});
+}
+const prixDe = (sym) => D.cours[sym]?.prix ?? null;
+function reglages() {
+  return { ...REGLAGES_DEFAUT, ...Object.fromEntries(Object.entries(D.moi).filter(([k]) => k in REGLAGES_DEFAUT)) };
+}
+function demarrerDonnees() {
+  const ecoute = (ref, fn) => abonnements.push(onSnapshot(ref, fn, (e) => console.warn(e)));
+  ecoute(doc(db, "meta", "univers"), (s) => { D.univers = s.data()?.liste || []; rafraichir(); });
+  ecoute(doc(db, "utilisateur", "moi"), (s) => {
+    D.moi = s.data() || {};
+    (D.moi.favoris || []).forEach((f) => suivreCours(f.s));
+    rafraichir();
+  });
+  ecoute(doc(db, "entrainement", "moi"), (s) => {
+    D.entrMoi = s.exists() ? s.data() : null;
+    (D.entrMoi?.positions || []).forEach((p) => suivreCours(p.sym));
+    rafraichir();
+  });
+  ecoute(doc(db, "entrainement", "robot"), (s) => {
+    D.entrRobot = s.exists() ? s.data() : null;
+    (D.entrRobot?.positions || []).forEach((p) => suivreCours(p.sym));
+    rafraichir();
+  });
+  ecoute(doc(db, "marche", "jour"), (s) => { D.marche = s.data() || null; rafraichir(); });
+  ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
+  ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
+    D.alertes = s.docs.map((d) => d.data());
+    rafraichir();
+  });
+}
+async function sauverMoi(changements) {
+  await setDoc(doc(db, "utilisateur", "moi"), changements, { merge: true });
+}
+
+// ---------------------------------------------------------------- connexion Google
+const fournisseur = new GoogleAuthProvider();
+fournisseur.setCustomParameters({ prompt: "select_account", login_hint: EMAIL_AUTORISE });
+
+$("#btn-google").addEventListener("click", async () => {
+  $("#connexion-erreur").classList.add("cache");
+  try {
+    await signInWithPopup(auth, fournisseur);
+  } catch (e) {
+    if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment", "auth/cancelled-popup-request"].includes(e.code)) {
+      await signInWithRedirect(auth, fournisseur);
+    } else if (e.code !== "auth/popup-closed-by-user") {
+      montrerErreurConnexion("La connexion n'a pas marché (" + e.code + "). Réessaie.");
+    }
+  }
+});
+getRedirectResult(auth).catch((e) => montrerErreurConnexion("La connexion n'a pas marché (" + e.code + ")."));
+function montrerErreurConnexion(t) {
+  const el = $("#connexion-erreur");
+  el.textContent = t;
+  el.classList.remove("cache");
+}
+function montrerEcran(id) {
+  ["chargement", "connexion", "appli"].forEach((x) => $("#" + x).classList.toggle("cache", x !== id));
+}
+
+onAuthStateChanged(auth, async (u) => {
+  if (!u) { D.utilisateur = null; montrerEcran("connexion"); return; }
+  if ((u.email || "").toLowerCase() !== EMAIL_AUTORISE || !u.emailVerified) {
+    await signOut(auth);
+    montrerEcran("connexion");
+    montrerErreurConnexion(`Accès refusé pour ${u.email}. Seul le compte autorisé peut entrer.`);
+    return;
+  }
+  D.utilisateur = u;
+  montrerEcran("appli");
+  etatBourse();
+  setInterval(etatBourse, 60000);
+  demarrerDonnees();
+  preparerMessagesPremierPlan();
+  rendre();
+});
+
+// ---------------------------------------------------------------- navigation
+window.addEventListener("hashchange", () => { $("#contenu").scrollTop = 0; rendre(); });
+function routeActuelle() {
+  const h = location.hash.replace(/^#/, "") || "alertes";
+  const [page, ...reste] = h.split("/");
+  return { page, arg: decodeURIComponent(reste.join("/")) };
+}
+const PAGES = {};
+function rendre() {
+  if (!D.utilisateur) return;
+  const { page, arg } = routeActuelle();
+  const fn = PAGES[page] || PAGES.alertes;
+  document.querySelectorAll("#menu a").forEach((a) => a.classList.toggle("actif", a.dataset.page === (page === "fiche" ? "" : page)));
+  // garder ce que l'utilisateur est en train de taper
+  const actif = document.activeElement;
+  const garde = actif && actif.id && actif.tagName === "INPUT" ? { id: actif.id, v: actif.value, pos: actif.selectionStart } : null;
+  $("#contenu").innerHTML = fn(arg);
+  if (garde) {
+    const el = document.getElementById(garde.id);
+    if (el) { el.value = garde.v; el.focus(); try { el.setSelectionRange(garde.pos, garde.pos); } catch {} }
+  }
+  apresRendu.forEach((f) => f());
+  apresRendu.length = 0;
+}
+const apresRendu = [];
+
+// ---------------------------------------------------------------- actions (délégation de clics)
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const a = el.dataset.action, v = el.dataset.v;
+  try {
+    if (a === "ouvrir") location.hash = v;
+    else if (a === "filtre-alertes") { etatUI.filtre = v; rendre(); }
+    else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
+    else if (a === "suivre") await basculerFavori(v, el.dataset.n);
+    else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
+    else if (a === "confirmer-achat") await confirmerAchat();
+    else if (a === "vendre") fenetreVente(v, Number(el.dataset.part));
+    else if (a === "confirmer-vente") await confirmerVente(v, Number(el.dataset.part));
+    else if (a === "notifs") await activerNotifications();
+    else if (a === "test-notif") testerNotification();
+    else if (a === "deconnexion") { await signOut(auth); location.hash = ""; location.reload(); }
+    else if (a === "ajouter-symbole") await ajouterSymbole();
+    else if (a === "reinit") fenetreReinit();
+    else if (a === "confirmer-reinit") await reinitialiser();
+  } catch (err) {
+    console.error(err);
+    toast("❌ " + esc(err.message || err));
+  }
+});
+document.addEventListener("change", async (e) => {
+  const el = e.target;
+  if (el.dataset.notif) {
+    await sauverMoi({ notif: { ...NOTIF_DEFAUT, ...(D.moi.notif || {}), [el.dataset.notif]: el.checked } });
+    toast("✅ Enregistré");
+  } else if (el.dataset.reglage) {
+    let val = el.value;
+    if (el.dataset.reglage !== "frais") {
+      val = Number(String(val).replace(",", "."));
+      if (!(val > 0)) { toast("Mets un nombre plus grand que 0."); return; }
+    }
+    await sauverMoi({ [el.dataset.reglage]: val });
+    toast("✅ Enregistré");
+  }
+});
+document.addEventListener("input", (e) => {
+  if (e.target.id === "recherche-suivies" || e.target.id === "recherche-achat") {
+    etatUI[e.target.id] = e.target.value;
+    const zone = document.getElementById(e.target.id + "-res");
+    if (zone) zone.innerHTML = resultatsRecherche(e.target.value, e.target.id === "recherche-achat" ? "acheter" : "suivre");
+  }
+  if (e.target.id === "achat-montant") majResumeAchat();
+});
+const etatUI = { filtre: "tout", periode: 130 };
+
+// ---------------------------------------------------------------- recherche dans la liste des actions
+function rechercher(texte) {
+  const t = texte.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (t.length < 1) return [];
+  const liste = [...D.univers];
+  (D.moi.favoris || []).forEach((f) => { if (!liste.some((x) => x.s === f.s)) liste.push({ s: f.s, n: f.n, g: "Favoris" }); });
+  return liste.filter((x) => (x.n + " " + x.s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(t)).slice(0, 30);
+}
+function resultatsRecherche(texte, action) {
+  const r = rechercher(texte);
+  if (!texte.trim()) return "";
+  if (!r.length) return `<div class="vide petit">Aucune action trouvée dans la liste du robot.</div>`;
+  return r.map((x) => {
+    const suivie = (D.moi.favoris || []).some((f) => f.s === x.s);
+    const bouton = action === "acheter"
+      ? `<button class="btn btn-petit btn-lime" data-action="acheter" data-v="${esc(x.s)}" data-n="${esc(x.n)}">Acheter</button>`
+      : `<button class="btn btn-petit ${suivie ? "actif" : ""}" data-action="suivre" data-v="${esc(x.s)}" data-n="${esc(x.n)}">${suivie ? "★ Suivie" : "☆ Suivre"}</button>`;
+    return `<div class="liste-ligne"><div data-action="ouvrir" data-v="#fiche/${esc(x.s)}"><div class="nom">${esc(x.n)}</div><div class="petit gris">${esc(x.s)} · ${esc(x.g || "")}</div></div>${bouton}</div>`;
+  }).join("");
+}
+
+// ================================================================ PAGE : Alertes
+PAGES.alertes = () => {
+  const f = etatUI.filtre;
+  const liste = D.alertes.filter((a) => f === "tout" || a.type === f);
+  const nbAchat = D.alertes.filter((a) => a.type === "achat" && a.date === aujourdhui()).length;
+  let html = `<h1 class="titre-page">Alertes</h1>
+    <p class="sous-titre">${nbAchat ? `<b class="lime">${nbAchat} achat${nbAchat > 1 ? "s" : ""} possible${nbAchat > 1 ? "s" : ""} aujourd'hui.</b> ` : ""}Le robot regarde toutes les 30 minutes pendant la séance. Dernière analyse : ${ilYa(D.etat?.derniere)}.</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      ${[["tout", "Toutes"], ["achat", "🟢 Achats"], ["mouvement", "🟡 Gros mouvements"]].map(([k, t]) => `<button class="btn btn-petit ${f === k ? "actif" : ""}" data-action="filtre-alertes" data-v="${k}">${t}</button>`).join("")}
+    </div>`;
+  if (!D.alertes.length) {
+    return html + `<div class="carte vide">Pas encore d'alerte.<br>Le robot n'a peut-être pas encore tourné : il démarre pendant la prochaine séance de bourse (lundi au vendredi, 9 h – 17 h 30).</div>`;
+  }
+  if (!liste.length) return html + `<div class="carte vide">Aucune alerte de ce type.</div>`;
+  let jour = null;
+  for (const a of liste) {
+    if (a.date !== jour) { jour = a.date; html += `<div class="etiquette" style="margin:18px 0 8px">${esc(dateFr(jour))}</div>`; }
+    html += carteAlerte(a);
+  }
+  return html;
+};
+function carteAlerte(a) {
+  const d = a.devise || dev(a.sym);
+  if (a.type === "achat") {
+    const classe = a.attention ? "attention" : "achat";
+    return `<div class="carte ${classe}">
+      <div class="ligne"><div><span class="pastille ${a.attention ? "rouge" : "vert"}">${a.attention ? "⚠️ ATTENTION" : "🟢 ACHAT POSSIBLE"}</span> <span class="petit gris">${heure(a.ts)}</span></div>
+        <span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>
+      <div class="ligne" style="margin-top:8px"><div class="nom" style="font-size:18px">${esc(a.nom)} <span class="petit gris">${esc(a.sym)}</span></div><div class="gros-chiffre" style="font-size:22px">${nb(a.prix)} ${d}</div></div>
+      ${a.attention ? `<p class="rouge" style="margin:8px 0"><b>Grosse chute aujourd'hui.</b> C'est souvent une mauvaise nouvelle : vérifie l'actualité avant d'acheter.</p>` : ""}
+      <div class="separateur"></div>
+      <div class="ligne"><span class="gris">Combien</span><span class="chiffre">${nb(a.mise, 0)} € · ${nb(a.qte, 3)} action${a.qte >= 2 ? "s" : ""}</span></div>
+      <div class="ligne"><span class="gris">Vendre quand le prix remonte à</span><span class="chiffre lime">${nb(a.sma)} ${d}</span></div>
+      <div class="ligne"><span class="gris">Stop-loss (−8 %)</span><span class="chiffre rouge">${nb(a.stop)} ${d}</span></div>
+      <div class="ligne"><span class="gris">Stop suiveur</span><span class="chiffre">−15 % depuis le plus haut</span></div>
+      <div class="btn-groupe" style="margin-top:12px">
+        <button class="btn btn-petit" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}">📈 Voir la fiche</button>
+        <button class="btn btn-petit btn-lime" data-action="acheter" data-v="${esc(a.sym)}" data-n="${esc(a.nom)}" data-pourquoi="Alerte d'achat du ${esc(dateFr(a.date).toLowerCase())}">🛒 Je l'aurais acheté</button>
+      </div></div>`;
+  }
+  return `<div class="carte mouvement lien" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}">
+    <div class="ligne"><div><span class="pastille orange">🟡 GROS MOUVEMENT</span> <span class="petit gris">${heure(a.ts)}</span></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>
+    <div class="ligne" style="margin-top:8px"><div class="nom" style="font-size:17px">${esc(a.nom)} <span class="petit gris">${esc(a.sym)}</span></div><div class="chiffre">${nb(a.prix)} ${d}</div></div>
+    <p class="texte-aide" style="margin:8px 0 0">Pas un signal d'achat. Regarde l'actualité : résultats, contrat, rachat…</p></div>`;
+}
+
+// ================================================================ PAGE : Marché du jour
+PAGES.marche = () => {
+  const m = D.marche;
+  let html = `<h1 class="titre-page">Marché du jour</h1><p class="sous-titre">Bourse de Paris · mis à jour ${ilYa(m?.maj)} · cours avec ~15 min de retard</p>`;
+  if (!m) return html + `<div class="carte vide">Pas encore de données. Le robot les ajoutera à son prochain passage pendant la séance.</div>`;
+  const c = m.cac;
+  if (c) {
+    html += `<div class="carte"><div class="ligne"><div><div class="etiquette">CAC 40</div><div class="gros-chiffre">${nb(c.prix, 0)} <span class="petit gris">pts</span></div></div>
+      <div class="gros-chiffre ${coul(c.var)}" style="font-size:24px">${pct(c.var, 2)}</div></div>
+      <div class="graph" id="graph-cac" style="height:200px"></div></div>`;
+    apresRendu.push(() => {
+      const pts = c.points || [];
+      if (pts.length > 1) dessinerGraph($("#graph-cac"), pts.map((p) => new Date(p[0] * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" })), pts.map((p) => p[1]), { reference: c.veille, unite: " pts", dec: 0 });
+      else $("#graph-cac").innerHTML = `<div class="vide petit">La courbe de la journée apparaîtra après l'ouverture (9 h).</div>`;
+    });
+  }
+  const tot = (m.nb_hausse || 0) + (m.nb_baisse || 0);
+  if (tot) {
+    const ph = Math.round(m.nb_hausse / tot * 100);
+    const humeur = ph >= 65 ? "😄 Très bonne humeur" : ph >= 50 ? "🙂 Plutôt en hausse" : ph >= 35 ? "😕 Plutôt en baisse" : "😟 Journée difficile";
+    html += `<div class="carte"><h3>Humeur du marché : ${humeur}</h3>
+      <div class="humeur"><div class="h" style="width:${ph}%"></div><div class="b" style="width:${100 - ph}%"></div></div>
+      <div class="ligne petit"><span class="lime">${m.nb_hausse} en hausse</span><span class="rouge">${m.nb_baisse} en baisse</span></div></div>`;
+  }
+  const bloc = (titre, l) => `<div class="carte"><h3>${titre}</h3>${(l || []).map((x) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(x.sym)}"><div><div class="nom">${esc(x.nom)}</div><div class="petit gris">${nb(x.prix)} €</div></div><span class="chiffre ${coul(x.var)}">${pct(x.var)}</span></div>`).join("") || '<div class="vide petit">—</div>'}</div>`;
+  html += `<div class="grille-2">${bloc("🚀 Plus fortes hausses", m.hausses)}${bloc("📉 Plus fortes baisses", m.baisses)}</div>`;
+  return html;
+};
+
+// ================================================================ PAGE : Entreprises suivies
+PAGES.suivies = () => {
+  const fav = D.moi.favoris || [];
+  let html = `<h1 class="titre-page">Entreprises suivies</h1><p class="sous-titre">Le robot les surveille en plus de sa liste et te prévient s'il y a un signal.</p>
+    <div class="carte"><label class="etiquette" for="recherche-suivies">Ajouter une entreprise</label>
+      <input id="recherche-suivies" class="champ" placeholder="Nom ou symbole (ex. Airbus, MC.PA)" autocomplete="off" value="${esc(etatUI["recherche-suivies"] || "")}">
+      <div id="recherche-suivies-res" class="resultats">${resultatsRecherche(etatUI["recherche-suivies"] || "", "suivre")}</div>
+      <details style="margin-top:10px"><summary class="petit gris">Elle n'est pas dans la liste ?</summary>
+        <p class="texte-aide">Tape son symbole Yahoo Finance (ex. <span class="mono">ALCJ.PA</span> pour une action de Paris). Le robot l'ajoutera à son prochain passage.</p>
+        <div class="btn-groupe"><input id="symbole-perso" class="champ" style="flex:1;min-width:140px" placeholder="Symbole" autocapitalize="characters" autocomplete="off">
+        <input id="nom-perso" class="champ" style="flex:1;min-width:140px" placeholder="Nom (facultatif)" autocomplete="off">
+        <button class="btn" data-action="ajouter-symbole">Ajouter</button></div>
+      </details></div>`;
+  if (!fav.length) return html + `<div class="carte vide">Tu ne suis encore aucune entreprise. Cherche-en une ci-dessus.</div>`;
+  html += `<div class="carte">` + fav.map((f) => {
+    const c = D.cours[f.s];
+    let etat = '<span class="petit gris">en attente du robot…</span>';
+    if (c?.erreur) etat = '<span class="petit rouge">symbole introuvable</span>';
+    else if (c?.prix != null) {
+      const sig = c.bas && c.prix < c.bas ? '<span class="pastille vert">🟢 signal</span>' : c.rsi != null && c.rsi < 30 ? '<span class="pastille orange">survente</span>' : "";
+      etat = `${sig} <span class="chiffre">${nb(c.prix)} ${c.devise || dev(f.s)}</span> <span class="chiffre ${coul(c.var)}">${pct(c.var)}</span>`;
+    }
+    return `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(f.s)}"><div><div class="nom">${esc(f.n)}</div><div class="petit gris">${esc(f.s)}</div></div><div style="text-align:right">${etat}</div></div>`;
+  }).join("") + `</div>`;
+  return html;
+};
+async function basculerFavori(sym, nom) {
+  const fav = [...(D.moi.favoris || [])];
+  const i = fav.findIndex((f) => f.s === sym);
+  if (i >= 0) { fav.splice(i, 1); toast(`☆ ${esc(nom)} n'est plus suivie`); }
+  else { fav.push({ s: sym, n: nom || sym }); suivreCours(sym); toast(`★ ${esc(nom)} ajoutée aux suivies`); }
+  await sauverMoi({ favoris: fav });
+}
+async function ajouterSymbole() {
+  const s = ($("#symbole-perso").value || "").trim().toUpperCase();
+  if (!/^[A-Z0-9.\-^=]{1,15}$/.test(s)) { toast("Symbole invalide."); return; }
+  if ((D.moi.favoris || []).some((f) => f.s === s)) { toast("Déjà suivie."); return; }
+  await basculerFavori(s, ($("#nom-perso").value || "").trim() || s);
+}
+
+// ================================================================ PAGE : Fiche entreprise
+PAGES.fiche = (sym) => {
+  suivreCours(sym);
+  const c = D.cours[sym];
+  const nomU = D.univers.find((x) => x.s === sym)?.n || (D.moi.favoris || []).find((f) => f.s === sym)?.n || sym;
+  const nom = c?.nom || nomU;
+  const suivie = (D.moi.favoris || []).some((f) => f.s === sym);
+  let html = `<p><a href="javascript:history.back()">‹ Retour</a></p><h1 class="titre-page">${esc(nom)}</h1><p class="sous-titre">${esc(sym)}${c?.groupe ? " · " + esc(c.groupe) : ""}${c?.maj ? " · mis à jour " + ilYa(c.maj) : ""}</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      <button class="btn ${suivie ? "actif" : ""}" data-action="suivre" data-v="${esc(sym)}" data-n="${esc(nom)}">${suivie ? "★ Suivie" : "☆ Suivre"}</button>
+      <button class="btn btn-lime" data-action="acheter" data-v="${esc(sym)}" data-n="${esc(nom)}">🛒 Acheter en fictif</button>
+    </div>`;
+  if (!c) return html + `<div class="carte vide">Chargement…</div>`;
+  if (c.manquant || c.erreur || c.prix == null) return html + `<div class="carte vide">Pas encore de données pour cette action.<br>Le robot les ajoutera à son prochain passage si tu la suis.</div>`;
+  const d = c.devise || dev(sym);
+  html += `<div class="carte"><div class="ligne"><div class="gros-chiffre">${nb(c.prix)} ${d}</div><div class="gros-chiffre ${coul(c.var)}" style="font-size:22px">${pct(c.var)}</div></div>
+    <div class="btn-groupe" style="margin:12px 0">${[[65, "3 mois"], [130, "6 mois"], [260, "1 an"]].map(([n, t]) => `<button class="btn btn-petit ${etatUI.periode === n ? "actif" : ""}" data-action="periode" data-v="${n}">${t}</button>`).join("")}</div>
+    <div class="graph" id="graph-fiche"></div>
+    <div class="legende"><span><i style="background:var(--lime)"></i>Prix</span><span><i style="background:#fff"></i>Moyenne 20 j</span><span><i style="background:#555"></i>Bandes Bollinger</span></div></div>`;
+  apresRendu.push(() => {
+    const n = etatUI.periode;
+    const closes = c.closes || [], dates = c.dates || [];
+    const bandes = bollingerSerie(closes);
+    const deb = Math.max(0, closes.length - n);
+    dessinerGraph($("#graph-fiche"), dates.slice(deb).map((x) => new Date(x + "T12:00").toLocaleDateString("fr-FR", { day: "numeric", month: "short" })), closes.slice(deb), {
+      moyenne: bandes.m.slice(deb), haut: bandes.h.slice(deb), bas: bandes.b.slice(deb), unite: " " + d,
+    });
+  });
+  // explications simples
+  const lignes = [];
+  if (c.bas != null) {
+    if (c.prix < c.bas) lignes.push(["🟢", "Le prix est <b>sous la bande basse</b> : c'est le signal d'achat de ta stratégie.", "vert"]);
+    else if (c.prix < c.sma20) lignes.push(["➘", `Le prix est sous sa moyenne 20 jours (${nb(c.sma20)} ${d}), mais pas encore sous la bande basse (${nb(c.bas)} ${d}).`, "gris"]);
+    else lignes.push(["➚", `Le prix est au-dessus de sa moyenne 20 jours (${nb(c.sma20)} ${d}) : pas de signal d'achat.`, "gris"]);
+  }
+  if (c.rsi != null) {
+    const z = c.rsi < 30 ? "survente : l'action a été beaucoup vendue" : c.rsi > 70 ? "surachat : elle a beaucoup monté, elle peut souffler" : "zone normale";
+    lignes.push(["🧊", `RSI ${nb(c.rsi, 0)} : ${z}.`, c.rsi < 30 ? "orange" : "gris"]);
+  }
+  if (c.mm200 != null) lignes.push([c.prix > c.mm200 ? "📈" : "🔻", c.prix > c.mm200 ? "Tendance de fond <b>haussière</b> (au-dessus de la moyenne 200 jours)." : "Tendance de fond <b>baissière</b> (sous la moyenne 200 jours) : prudence.", ""]);
+  html += `<div class="carte"><h3>Ce que disent les indicateurs</h3>${lignes.map(([i, t]) => `<p style="margin:8px 0">${i} ${t}</p>`).join("")}<p class="petit gris">Ce n'est pas un conseil : c'est l'application de ta stratégie. C'est toi qui décides.</p></div>`;
+  return html;
+};
+function bollingerSerie(cl, n = 20, k = 2) {
+  const m = [], h = [], b = [];
+  for (let i = 0; i < cl.length; i++) {
+    if (i < n - 1) { m.push(null); h.push(null); b.push(null); continue; }
+    const w = cl.slice(i - n + 1, i + 1);
+    const moy = w.reduce((s, x) => s + x, 0) / n;
+    const sd = Math.sqrt(w.reduce((s, x) => s + (x - moy) ** 2, 0) / n);
+    m.push(moy); h.push(moy + k * sd); b.push(moy - k * sd);
+  }
+  return { m, h, b };
+}
+
+// ---------------------------------------------------------------- graphique SVG (avec survol / doigt)
+function dessinerGraph(el, etiquettes, valeurs, o = {}) {
+  if (!el) return;
+  const W = el.clientWidth || 600, H = el.clientHeight || 260, pg = 6, pd = 64, ph = 10, pb = 22;
+  const tous = [...valeurs, ...(o.haut || []), ...(o.bas || []), o.reference].filter((x) => x != null);
+  let min = Math.min(...tous), max = Math.max(...tous);
+  if (min === max) { min -= 1; max += 1; }
+  const marge = (max - min) * 0.06; min -= marge; max += marge;
+  const n = valeurs.length;
+  const X = (i) => pg + (i / Math.max(1, n - 1)) * (W - pg - pd);
+  const Y = (v) => ph + (1 - (v - min) / (max - min)) * (H - ph - pb);
+  const chemin = (arr) => arr.map((v, i) => v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).filter(Boolean).map((p, i) => (i ? "L" : "M") + p).join("");
+  const dec = o.dec ?? 2;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fe03f" stop-opacity=".35"/><stop offset="1" stop-color="#6fe03f" stop-opacity="0"/></linearGradient></defs>`;
+  for (let k = 0; k <= 4; k++) {
+    const v = min + (max - min) * k / 4, y = Y(v);
+    s += `<line x1="${pg}" x2="${W - pd}" y1="${y}" y2="${y}" stroke="#222" stroke-width="1"/><text x="${W - pd + 6}" y="${y + 4}" fill="#9c9ca5" font-size="11" font-family="Menlo,monospace">${nb(v, dec)}</text>`;
+  }
+  if (o.haut && o.bas) {
+    const zone = o.haut.map((v, i) => v == null ? null : [X(i), Y(v)]).filter(Boolean);
+    const zoneB = o.bas.map((v, i) => v == null ? null : [X(i), Y(v)]).filter(Boolean).reverse();
+    if (zone.length) s += `<path d="M${zone.map((p) => p.join(",")).join("L")}L${zoneB.map((p) => p.join(",")).join("L")}Z" fill="#ffffff" fill-opacity=".05"/>`;
+    s += `<path d="${chemin(o.haut)}" fill="none" stroke="#555" stroke-width="1"/><path d="${chemin(o.bas)}" fill="none" stroke="#555" stroke-width="1"/>`;
+  }
+  if (o.reference != null) s += `<line x1="${pg}" x2="${W - pd}" y1="${Y(o.reference)}" y2="${Y(o.reference)}" stroke="#9c9ca5" stroke-dasharray="4 4"/>`;
+  if (o.moyenne) s += `<path d="${chemin(o.moyenne)}" fill="none" stroke="#fff" stroke-width="1.4" stroke-dasharray="5 4"/>`;
+  const ligne = chemin(valeurs);
+  s += `<path d="${ligne}L${X(n - 1)},${H - pb}L${X(0)},${H - pb}Z" fill="url(#gl)"/><path d="${ligne}" fill="none" stroke="#6fe03f" stroke-width="2.2" stroke-linejoin="round"/>`;
+  s += `<circle cx="${X(n - 1)}" cy="${Y(valeurs[n - 1])}" r="4.5" fill="#6fe03f" stroke="#fff" stroke-width="1.5"/>`;
+  [0, Math.floor(n / 2), n - 1].forEach((i) => { s += `<text x="${Math.min(Math.max(X(i), 20), W - pd - 20)}" y="${H - 5}" fill="#9c9ca5" font-size="11" text-anchor="middle">${esc(etiquettes[i] || "")}</text>`; });
+  s += `<line id="curseur" x1="0" x2="0" y1="${ph}" y2="${H - pb}" stroke="#fff" stroke-opacity=".4" visibility="hidden"/></svg><div class="bulle cache"></div>`;
+  el.innerHTML = s;
+  const bulle = el.querySelector(".bulle"), cur = el.querySelector("#curseur");
+  const montrer = (clientX) => {
+    const r = el.getBoundingClientRect();
+    const x = (clientX - r.left) / r.width * W;
+    const i = Math.max(0, Math.min(n - 1, Math.round((x - pg) / (W - pg - pd) * (n - 1))));
+    cur.setAttribute("x1", X(i)); cur.setAttribute("x2", X(i)); cur.setAttribute("visibility", "visible");
+    bulle.innerHTML = `${esc(etiquettes[i] || "")} · <b>${nb(valeurs[i], dec)}${esc(o.unite || "")}</b>`;
+    bulle.style.left = Math.min(Math.max(X(i) / W * r.width, 70), r.width - 70) + "px";
+    bulle.style.top = Y(valeurs[i]) / H * r.height + "px";
+    bulle.classList.remove("cache");
+  };
+  const cacher = () => { bulle.classList.add("cache"); cur.setAttribute("visibility", "hidden"); };
+  el.addEventListener("mousemove", (e) => montrer(e.clientX));
+  el.addEventListener("mouseleave", cacher);
+  el.addEventListener("touchstart", (e) => montrer(e.touches[0].clientX), { passive: true });
+  el.addEventListener("touchmove", (e) => montrer(e.touches[0].clientX), { passive: true });
+  el.addEventListener("touchend", () => setTimeout(cacher, 1200));
+}
+
+// ================================================================ PAGE : Entraînement (toi contre le robot)
+function valeurPortefeuille(p) {
+  if (!p) return null;
+  let v = p.cash || 0;
+  for (const pos of p.positions || []) v += pos.qte * (prixDe(pos.sym) ?? pos.prix_achat);
+  return v;
+}
+function nouveauPortefeuille() {
+  const r = reglages();
+  return { capital: r.capital, mise: r.mise, frais: r.frais, cash: r.capital, positions: [], historique: [], depart: aujourdhui() };
+}
+PAGES.entrainement = () => {
+  const moi = D.entrMoi || nouveauPortefeuille();
+  const rob = D.entrRobot;
+  const vMoi = valeurPortefeuille(moi), vRob = valeurPortefeuille(rob);
+  const perf = (v, p) => v == null ? "" : `<span class="chiffre ${coul(v - p.capital)}">${signe(v - p.capital)} (${pct((v - p.capital) / p.capital * 100)})</span>`;
+  let verdict = "Le robot n'a pas encore joué : il commence à sa première alerte d'achat.";
+  if (rob && vMoi != null && vRob != null) {
+    const ecart = (vMoi - moi.capital) - (vRob - rob.capital);
+    verdict = Math.abs(ecart) < 0.005 ? "🤝 Égalité parfaite pour l'instant." : ecart > 0 ? `🏆 Tu bats le robot de ${nb(ecart)} €` : `🤖 Le robot mène de ${nb(-ecart)} €`;
+  }
+  let html = `<h1 class="titre-page">Entraînement</h1><p class="sous-titre">Argent fictif uniquement. Même argent de départ, même mise et mêmes frais pour toi et le robot.</p>
+    <div class="grille-2">
+      <div class="carte"><div class="etiquette">🧑 Toi</div><div class="gros-chiffre">${nb(vMoi)} €</div>${perf(vMoi, moi)}<div class="petit gris" style="margin-top:6px">Disponible : ${nb(moi.cash)} € · ${moi.positions.length} en cours</div></div>
+      <div class="carte"><div class="etiquette">🤖 Le robot</div>${rob ? `<div class="gros-chiffre">${nb(vRob)} €</div>${perf(vRob, rob)}<div class="petit gris" style="margin-top:6px">Disponible : ${nb(rob.cash)} € · ${rob.positions.length} en cours</div>` : `<div class="gros-chiffre gris">—</div>`}</div>
+    </div>
+    <div class="carte centre"><b>${verdict}</b></div>
+    <div class="carte"><label class="etiquette" for="recherche-achat">🛒 Acheter ce que tu veux</label>
+      <input id="recherche-achat" class="champ" placeholder="Nom ou symbole" autocomplete="off" value="${esc(etatUI["recherche-achat"] || "")}">
+      <div id="recherche-achat-res" class="resultats">${resultatsRecherche(etatUI["recherche-achat"] || "", "acheter")}</div></div>`;
+  html += `<div class="carte"><h3>Mes trades en cours</h3>${moi.positions.length ? moi.positions.map((p) => lignePosition(p, moi, true)).join("") : '<div class="vide petit">Aucun trade en cours. Achète depuis une alerte ou avec la recherche ci-dessus.</div>'}</div>`;
+  if (rob) html += `<div class="carte"><h3>Trades du robot en cours</h3>${rob.positions.length ? rob.positions.map((p) => lignePosition(p, rob, false)).join("") : '<div class="vide petit">Le robot attend une alerte d\'achat.</div>'}</div>`;
+  const histo = [...(moi.historique || []).map((h) => ({ ...h, qui: "🧑" })), ...((rob?.historique) || []).map((h) => ({ ...h, qui: "🤖" }))]
+    .sort((a, b) => (b.date_vente || "").localeCompare(a.date_vente || "")).slice(0, 40);
+  html += `<div class="carte"><h3>Historique</h3>${histo.length ? histo.map((h) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(h.sym)}"><div><div class="nom">${h.qui} ${esc(h.nom)}</div><div class="petit gris">${esc(dateFr(h.date))} → ${esc(dateFr(h.date_vente))} · ${esc(h.raison || "")}</div>${h.pourquoi ? `<div class="petit gris">« ${esc(h.pourquoi)} »</div>` : ""}</div><span class="chiffre ${coul(h.gain)}">${signe(h.gain)}</span></div>`).join("") : '<div class="vide petit">Pas encore de trade terminé.</div>'}</div>`;
+  const r = reglages();
+  html += `<div class="carte"><h3>Réglages de la simulation</h3>
+    <label class="etiquette">Argent de départ (€)</label><input class="champ" inputmode="decimal" data-reglage="capital" value="${esc(r.capital)}">
+    <label class="etiquette">Mise par achat (€)</label><input class="champ" inputmode="decimal" data-reglage="mise" value="${esc(r.mise)}">
+    <label class="etiquette">Frais de courtage</label><select class="champ" data-reglage="frais">${Object.entries(FRAIS_NOMS).map(([k, t]) => `<option value="${k}" ${r.frais === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+    <p class="texte-aide">L'argent de départ s'applique quand tu recommences à zéro. Le robot prend ces réglages à son démarrage.</p>
+    <button class="btn btn-rouge" data-action="reinit">↺ Recommencer à zéro</button></div>`;
+  return html;
+};
+function lignePosition(p, port, moi) {
+  const prix = prixDe(p.sym);
+  const brut = prix != null ? p.qte * prix : null;
+  const net = brut != null ? brut - fraisOrdre(brut, port.frais) : null;
+  const cout = p.qte * p.prix_achat + (p.frais_achat || 0);
+  const d = dev(p.sym);
+  return `<div class="liste-ligne" style="flex-wrap:wrap" data-action="ouvrir" data-v="#fiche/${esc(p.sym)}">
+    <div style="flex:1;min-width:180px"><div class="nom">${esc(p.nom)}</div><div class="petit gris">${nb(p.qte, 3)} à ${nb(p.prix_achat)} ${d} · ${esc(dateFr(p.date))}</div>${p.pourquoi ? `<div class="petit gris">« ${esc(p.pourquoi)} »</div>` : ""}</div>
+    <div style="text-align:right"><div class="chiffre">${prix != null ? nb(prix) + " " + d : "…"}</div>${net != null ? `<div class="petit">Si je vends : <span class="chiffre ${coul(net - cout)}">${signe(net - cout)}</span></div>` : ""}</div>
+    ${moi ? `<div class="btn-groupe" style="width:100%;justify-content:flex-end;margin-top:8px"><button class="btn btn-petit" data-action="vendre" data-v="${esc(p.id)}" data-part="0.5">½ Vendre la moitié</button><button class="btn btn-petit btn-lime" data-action="vendre" data-v="${esc(p.id)}" data-part="1">Tout vendre</button></div>` : ""}
+  </div>`;
+}
+let achatEnCours = null;
+function fenetreAchat(sym, nom, pourquoi) {
+  suivreCours(sym);
+  const r = reglages();
+  achatEnCours = { sym, nom };
+  ouvrirFenetre(`<h3>🛒 Acheter ${esc(nom)} (fictif)</h3>
+    <div id="achat-prix" class="texte-aide">Prix actuel : …</div>
+    <label class="etiquette" for="achat-montant">Montant (€)</label><input id="achat-montant" class="champ" inputmode="decimal" value="${esc(r.mise)}">
+    <label class="etiquette" for="achat-pourquoi">Pourquoi tu l'achètes ?</label><input id="achat-pourquoi" class="champ" value="${esc(pourquoi)}" placeholder="Ex. le prix est sous la bande basse">
+    <p id="achat-resume" class="texte-aide"></p>
+    <div class="btn-groupe"><button class="btn" data-fermer>Annuler</button><button class="btn btn-lime" data-action="confirmer-achat">Acheter</button></div>`);
+  majResumeAchat();
+  const attendre = setInterval(() => { if ($("#fenetre").classList.contains("cache")) clearInterval(attendre); else majResumeAchat(); }, 800);
+}
+function majResumeAchat() {
+  if (!achatEnCours || !$("#achat-resume")) return;
+  const prix = prixDe(achatEnCours.sym), r = reglages();
+  const moi = D.entrMoi || nouveauPortefeuille();
+  const m = Number(String($("#achat-montant").value).replace(",", "."));
+  $("#achat-prix").innerHTML = prix != null ? `Prix actuel : <b class="chiffre">${nb(prix)} ${dev(achatEnCours.sym)}</b>` : "Prix pas encore connu (le robot doit d'abord analyser cette action).";
+  if (!(m > 0) || prix == null) { $("#achat-resume").textContent = ""; return; }
+  const f = fraisOrdre(m, moi.frais || r.frais);
+  $("#achat-resume").innerHTML = `${nb(m / prix, 4)} action(s) · frais ${nb(f)} € · total ${nb(m + f)} €<br>Disponible : ${nb(moi.cash)} €`;
+}
+async function confirmerAchat() {
+  const { sym, nom } = achatEnCours;
+  const prix = prixDe(sym);
+  if (prix == null) { toast("Prix pas encore connu pour cette action."); return; }
+  const moi = structuredClone(D.entrMoi || nouveauPortefeuille());
+  const m = Number(String($("#achat-montant").value).replace(",", "."));
+  if (!(m > 0)) { toast("Montant invalide."); return; }
+  const f = fraisOrdre(m, moi.frais);
+  if (m + f > moi.cash + 1e-9) { toast(`Pas assez d'argent fictif : il te reste ${nb(moi.cash)} €.`); return; }
+  moi.cash -= m + f;
+  moi.positions.push({ id: Date.now().toString(36), sym, nom, qte: m / prix, prix_achat: prix, date: aujourdhui(), frais_achat: f, pourquoi: ($("#achat-pourquoi").value || "").trim() });
+  await setDoc(doc(db, "entrainement", "moi"), moi);
+  fermerFenetre();
+  toast(`✅ Achat fictif : ${esc(nom)} pour ${nb(m)} €`);
+}
+function fenetreVente(id, part) {
+  const moi = D.entrMoi; const p = moi?.positions.find((x) => x.id === id);
+  if (!p) return;
+  const prix = prixDe(p.sym);
+  if (prix == null) { toast("Prix pas encore connu."); return; }
+  const qte = p.qte * part, brut = qte * prix, f = fraisOrdre(brut, moi.frais), net = brut - f;
+  const cout = qte * p.prix_achat + (p.frais_achat || 0) * part;
+  ouvrirFenetre(`<h3>${part < 1 ? "½ Vendre la moitié" : "Tout vendre"} : ${esc(p.nom)}</h3>
+    <div class="ligne"><span class="gris">Prix actuel</span><span class="chiffre">${nb(prix)} ${dev(p.sym)}</span></div>
+    <div class="ligne"><span class="gris">Tu touches (frais ${nb(f)} € déduits)</span><span class="chiffre">${nb(net)} €</span></div>
+    <div class="ligne"><span class="gris">Résultat</span><span class="chiffre ${coul(net - cout)}">${signe(net - cout)}</span></div>
+    <div class="btn-groupe" style="margin-top:16px"><button class="btn" data-fermer>Annuler</button><button class="btn btn-lime" data-action="confirmer-vente" data-v="${esc(id)}" data-part="${part}">Vendre</button></div>`);
+}
+async function confirmerVente(id, part) {
+  const moi = structuredClone(D.entrMoi);
+  const i = moi.positions.findIndex((x) => x.id === id);
+  if (i < 0) return;
+  const p = moi.positions[i], prix = prixDe(p.sym);
+  const qte = p.qte * part, brut = qte * prix, f = fraisOrdre(brut, moi.frais), net = brut - f;
+  const fa = (p.frais_achat || 0) * part;
+  moi.cash += net;
+  moi.historique = [...(moi.historique || []), { ...p, qte, frais_achat: fa, prix_vente: prix, date_vente: aujourdhui(), frais_vente: f, raison: part < 1 ? "Vente de la moitié" : "Vendu à la main", gain: net - (qte * p.prix_achat + fa) }].slice(-300);
+  if (part >= 1) moi.positions.splice(i, 1);
+  else { p.qte -= qte; p.frais_achat = (p.frais_achat || 0) - fa; }
+  await setDoc(doc(db, "entrainement", "moi"), moi);
+  fermerFenetre();
+  toast(`✅ Vendu : ${signe(net - (qte * p.prix_achat + fa))}`);
+}
+function fenetreReinit() {
+  const r = reglages();
+  ouvrirFenetre(`<h3>↺ Recommencer à zéro ?</h3><p>Tes trades fictifs et ton historique seront effacés. Tu repars avec ${nb(r.capital)} €, une mise de ${nb(r.mise)} € et ${FRAIS_NOMS[r.frais]}.</p><p class="texte-aide">Le portefeuille du robot n'est pas touché.</p>
+    <div class="btn-groupe"><button class="btn" data-fermer>Annuler</button><button class="btn btn-rouge" data-action="confirmer-reinit">Tout effacer</button></div>`);
+}
+async function reinitialiser() {
+  await setDoc(doc(db, "entrainement", "moi"), nouveauPortefeuille());
+  fermerFenetre();
+  toast("✅ C'est reparti à zéro");
+}
+
+// ================================================================ PAGE : Réglages
+const estIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+PAGES.reglages = () => {
+  const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };
+  const perm = "Notification" in window ? Notification.permission : "absent";
+  let etatNotif;
+  if (estIOS && !installee()) etatNotif = `<p class="orange">Sur iPhone, ajoute d'abord BipBourse à l'écran d'accueil : dans Safari, touche <b>Partager</b> (le carré avec la flèche) → <b>Sur l'écran d'accueil</b>. Ouvre ensuite l'appli depuis son icône et reviens ici.</p>`;
+  else if (perm === "granted") etatNotif = `<p class="lime">✅ Notifications autorisées sur cet appareil.</p><div class="btn-groupe"><button class="btn btn-petit" data-action="notifs">Réenregistrer cet appareil</button><button class="btn btn-petit" data-action="test-notif">Tester</button></div>`;
+  else if (perm === "denied") etatNotif = `<p class="rouge">Les notifications sont bloquées. ${estIOS ? "Va dans Réglages de l'iPhone → Notifications → BipBourse, et active-les." : "Autorise-les dans les réglages du site de ton navigateur (le cadenas à côté de l'adresse)."}</p>`;
+  else if (perm === "absent") etatNotif = `<p class="gris">Ce navigateur ne sait pas recevoir de notifications.</p>`;
+  else etatNotif = `<button class="btn btn-lime" data-action="notifs">🔔 Activer les notifications</button>`;
+  return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)}</p>
+    <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
+      <div class="separateur"></div>
+      ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Brief du matin (vers 9 h 05)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+    </div>
+    <div class="carte"><h3>🤖 Le robot</h3>
+      <div class="ligne"><span class="gris">Dernière analyse</span><span>${ilYa(D.etat?.derniere)}</span></div>
+      <div class="ligne"><span class="gris">Actions lues</span><span class="chiffre">${D.etat ? `${D.etat.lisibles}/${D.etat.total}` : "—"}</span></div>
+      <p class="texte-aide">Il tourne tout seul sur GitHub, toutes les 30 minutes du lundi au vendredi de 9 h à 17 h 45, et une fois le soir pour les actions américaines. GitHub peut avoir quelques minutes de retard.</p></div>
+    <div class="carte"><h3>ℹ️ À savoir</h3>
+      <p class="texte-aide">BipBourse analyse seulement : il n'achète rien, ne se connecte à aucun courtier et n'utilise jamais d'argent réel. Les cours gratuits ont environ 15 minutes de retard. Ce n'est pas un conseil en investissement.</p></div>
+    <div class="carte"><button class="btn btn-rouge" data-action="deconnexion">Se déconnecter</button></div>`;
+};
+
+// ---------------------------------------------------------------- notifications push
+async function enregistrementSW() {
+  return navigator.serviceWorker.register("./firebase-messaging-sw.js", { scope: "./" });
+}
+async function activerNotifications() {
+  if (!(await isSupported())) { toast("Cet appareil ne gère pas les notifications web."); return; }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") { toast("Notifications refusées."); rendre(); return; }
+  const reg = await enregistrementSW();
+  await navigator.serviceWorker.ready;
+  const token = await getToken(getMessaging(app), { vapidKey: CLE_WEB_PUSH, serviceWorkerRegistration: reg });
+  if (!token) { toast("Impossible d'obtenir l'adresse de notification."); return; }
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  await setDoc(doc(db, "appareils", id), {
+    token, cree: serverTimestamp(),
+    appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
+  });
+  localStorage.setItem("bip-appareil", id);
+  toast("✅ Notifications activées sur cet appareil");
+  rendre();
+}
+async function testerNotification() {
+  const reg = await navigator.serviceWorker.getRegistration("./");
+  if (!reg) { toast("Touche d'abord « Réenregistrer cet appareil »."); return; }
+  await reg.showNotification("🟢 Test BipBourse", { body: "Les notifications marchent sur cet appareil.", icon: "icones/icone-192.png" });
+}
+async function preparerMessagesPremierPlan() {
+  try {
+    if (!(await isSupported())) return;
+    if (Notification.permission === "granted") await enregistrementSW();
+    onMessage(getMessaging(app), (m) => {
+      const t = m.notification?.title || m.data?.titre || "BipBourse";
+      const b = m.notification?.body || m.data?.texte || "";
+      toast(`<b>${esc(t)}</b><br>${esc(b)}`, 7000);
+    });
+  } catch (e) { console.warn(e); }
+}

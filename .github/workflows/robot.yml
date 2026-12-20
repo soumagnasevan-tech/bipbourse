@@ -1,0 +1,41 @@
+name: Robot BipBourse
+
+# Le robot tourne tout seul sur les ordinateurs de GitHub.
+# Les horaires sont en heure UTC : le robot vérifie lui-même l'heure de Paris
+# et ne travaille que pendant la séance (9 h – 17 h 45) et le soir pour les actions USA.
+on:
+  schedule:
+    - cron: "5,35 7-16 * * 1-5"   # toutes les 30 minutes en journée
+    - cron: "20 20,21 * * 1-5"    # le soir, après la clôture de Wall Street
+  workflow_dispatch:               # bouton « Run workflow » pour le lancer à la main
+    inputs:
+      mode:
+        description: "normal, force (tout de suite) ou brief (tester le brief)"
+        default: force
+
+concurrency:
+  group: robot
+  cancel-in-progress: false
+
+jobs:
+  analyser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: robot/requirements.txt
+      - run: pip install -r robot/requirements.txt
+      - name: Lancer le robot
+        env:
+          FIREBASE_CLE: ${{ secrets.FIREBASE_CLE }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ "$MODE" = "force" ]; then python robot/robot.py --force
+          elif [ "$MODE" = "brief" ]; then python robot/robot.py --force --brief
+          else python robot/robot.py; fi

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>BipBourse</title>
+  <meta name="theme-color" content="#0b0b0c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="BipBourse">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icones/icone-192.png">
+  <link rel="apple-touch-icon" href="icones/icone-180.png">
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <!-- Écran de chargement -->
+  <div id="chargement" class="ecran-centre">
+    <img src="icones/icone-192.png" alt="" class="logo-gros">
+    <div class="marque"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
+    <div class="petit gris">Chargement…</div>
+  </div>
+
+  <!-- Écran de connexion -->
+  <div id="connexion" class="ecran-centre cache">
+    <img src="icones/icone-192.png" alt="" class="logo-gros">
+    <div class="marque"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
+    <p class="gris centre">Analyse seulement · aucun achat réel</p>
+    <button id="btn-google" class="btn btn-lime btn-large">
+      <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#0b0b0c" d="M44.5 20H24v8.5h11.8C34.7 33.9 30.1 37 24 37c-7.2 0-13-5.8-13-13s5.8-13 13-13c3.1 0 5.9 1.1 8.1 2.9l6.4-6.4C34.6 4.1 29.6 2 24 2 11.8 2 2 11.8 2 24s9.8 22 22 22c11 0 21-8 21-22 0-1.3-.2-2.7-.5-4z"/></svg>
+      Se connecter avec Google
+    </button>
+    <p id="connexion-erreur" class="erreur centre cache"></p>
+    <p class="petit gris centre">Seul le compte autorisé peut entrer.</p>
+  </div>
+
+  <!-- Application -->
+  <div id="appli" class="cache">
+    <header class="entete">
+      <div class="entete-gauche">
+        <img src="icones/icone-192.png" alt="" class="logo">
+        <div>
+          <div class="marque-petite"><span class="lime">Bip</span>Bourse<span class="lime">.</span></div>
+          <div id="etat-bourse" class="petit"></div>
+        </div>
+      </div>
+      <div class="entete-droite">
+        <span class="badge-analyse">● ANALYSE SEULEMENT · AUCUN ACHAT</span>
+      </div>
+    </header>
+
+    <nav class="menu" id="menu">
+      <div class="menu-titre">PRINCIPAL</div>
+      <a href="#alertes" data-page="alertes"><span class="ico">🔔</span><span>Alertes</span></a>
+      <a href="#marche" data-page="marche"><span class="ico">📈</span><span>Marché</span></a>
+      <div class="menu-titre">MES ACTIONS</div>
+      <a href="#suivies" data-page="suivies"><span class="ico">⭐</span><span>Suivies</span></a>
+      <a href="#entrainement" data-page="entrainement"><span class="ico">🥊</span><span>Entraînement</span></a>
+      <div class="menu-titre">AUTRE</div>
+      <a href="#reglages" data-page="reglages"><span class="ico">⚙️</span><span>Réglages</span></a>
+    </nav>
+
+    <main id="contenu" class="contenu"></main>
+  </div>
+
+  <div id="toast" class="toast cache"></div>
+  <div id="fenetre" class="fenetre-fond cache"><div class="fenetre" id="fenetre-boite"></div></div>
+
+  <script type="module" src="app.js?v=1"></script>
+</body>
+</html>
