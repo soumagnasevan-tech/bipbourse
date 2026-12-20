@@ -249,6 +249,8 @@ document.addEventListener("click", async (e) => {
   try {
     if (a === "ouvrir") location.hash = v;
     else if (a === "filtre-alertes") { etatUI.filtre = v; rendre(); }
+    else if (a === "explique") { etatUI.explique.has(v) ? etatUI.explique.delete(v) : etatUI.explique.add(v); rendre(); }
+    else if (a === "explique-plus") fenetreExplication(v);
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
@@ -289,7 +291,7 @@ document.addEventListener("input", (e) => {
   }
   if (e.target.id === "achat-montant") majResumeAchat();
 });
-const etatUI = { filtre: "tout", periode: 130 };
+const etatUI = { filtre: "tout", periode: 130, explique: new Set() };
 
 // ---------------------------------------------------------------- recherche dans la liste des actions
 function rechercher(texte) {
@@ -418,6 +420,7 @@ PAGES.alertes = () => {
 };
 function carteAlerte(a) {
   const d = a.devise || dev(a.sym);
+  const ouvert = etatUI.explique.has(cleAlerte(a));
   if (a.type === "achat") {
     const classe = a.attention ? "attention" : "achat";
     return `<div class="carte ${classe}">
@@ -432,15 +435,64 @@ function carteAlerte(a) {
       <div class="ligne"><span class="gris">Stop-loss (−8 %)</span><span class="chiffre rouge">${nb(a.stop)} ${d}</span></div>
       <div class="ligne"><span class="gris">Stop suiveur</span><span class="chiffre">−15 % depuis le plus haut</span></div>
       <div class="btn-groupe" style="margin-top:12px">
+        <button class="btn btn-petit btn-explique ${ouvert ? "actif" : ""}" data-action="explique" data-v="${esc(cleAlerte(a))}">💡 Explique-moi</button>
         <button class="btn btn-petit" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}">📈 Voir la fiche</button>
         <button class="btn btn-petit btn-lime" data-action="acheter" data-v="${esc(a.sym)}" data-n="${esc(a.nom)}" data-pourquoi="Alerte d'achat du ${esc(dateFr(a.date).toLowerCase())}">🛒 Je l'aurais acheté</button>
-      </div></div>`;
+      </div>${ouvert ? bulleExplication(a) : ""}</div>`;
   }
   return `<div class="carte mouvement lien" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}">
     <div class="ligne"><div><span class="pastille orange">🟡 GROS MOUVEMENT</span> <span class="petit gris">${heure(a.ts)}</span></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>
     <div class="ligne" style="margin-top:8px"><div class="nom" style="font-size:17px">${esc(a.nom)} <span class="petit gris">${esc(a.sym)}</span></div><div class="chiffre">${nb(a.prix)} ${d}</div></div>
     ${miniGraph(a)}
-    <p class="texte-aide" style="margin:8px 0 0">Pas un signal d'achat. Regarde l'actualité : résultats, contrat, rachat…</p></div>`;
+    <p class="texte-aide" style="margin:8px 0 0">Pas un signal d'achat. Regarde l'actualité : résultats, contrat, rachat…</p>
+    <div class="btn-groupe" style="margin-top:10px"><button class="btn btn-petit btn-explique ${ouvert ? "actif" : ""}" data-action="explique" data-v="${esc(cleAlerte(a))}">💡 Explique-moi</button></div>
+    ${ouvert ? bulleExplication(a) : ""}</div>`;
+}
+
+// ---------------------------------------------------------------- mode « explique-moi »
+const SEUIL_MOUVEMENT = 5, SEUIL_CHUTE = 10;
+const cleAlerte = (a) => a.id || `${a.date}_${a.sym}_${a.type}`;
+function explication(a) {
+  const d = a.devise || dev(a.sym);
+  if (a.type !== "achat") {
+    const sens = a.var > 0 ? "monté" : "baissé";
+    return {
+      phrase: `${a.nom} a ${sens} de ${nb(Math.abs(a.var), 1)} % aujourd'hui, alors que le robot ne prévient qu'à partir de ${SEUIL_MOUVEMENT} % : c'est un mouvement inhabituel, souvent causé par une nouvelle.`,
+      points: [
+        ["📰", "Un tel écart vient presque toujours d'une actualité : résultats, contrat, rachat, avertissement…"],
+        ["🚫", "Ce n'est <b>pas</b> un signal d'achat : ta stratégie ne s'en sert pas pour acheter."],
+        ["👀", a.var > 0 ? "Après une forte hausse, le prix peut redescendre un peu quand des gens empochent leur gain." : "Après une forte baisse, attends de comprendre pourquoi avant de toucher à l'action."],
+      ],
+    };
+  }
+  const sousBande = a.bas ? (a.bas - a.prix) / a.bas * 100 : null;
+  const potentiel = a.sma ? (a.sma - a.prix) / a.prix * 100 : null;
+  let phrase = `Le prix (${nb(a.prix)} ${d}) est passé sous la bande basse${a.bas ? ` (${nb(a.bas)} ${d})` : ""} : il est descendu plus bas que d'habitude sur 20 jours, et ta stratégie parie qu'il va remonter vers sa moyenne${a.sma ? ` (${nb(a.sma)} ${d})` : ""}.`;
+  const points = [];
+  if (sousBande != null) points.push(["📉", `Il est ${nb(Math.max(0, sousBande), 1)} % sous la bande basse. Plus il est loin, plus la baisse est « exagérée » par rapport aux 20 derniers jours.`]);
+  if (a.rsi != null) points.push(["🧊", a.rsi < 30 ? `RSI ${nb(a.rsi, 0)} : l'action a été <b>beaucoup vendue</b> ces derniers jours. C'est souvent un excès qui se corrige.` : `RSI ${nb(a.rsi, 0)} : la baisse reste modérée, l'action n'est pas encore en « survente » (sous 30).`]);
+  if (potentiel != null) points.push(["🎯", `Si le prix remonte à sa moyenne, ça ferait environ <b class="lime">+${nb(Math.max(0, potentiel), 1)} %</b>. Si ça tourne mal, le stop-loss coupe la perte à <b class="rouge">−8 %</b>.`]);
+  if (a.attention) {
+    phrase += ` Attention : il a chuté de ${nb(Math.abs(a.var), 1)} % en un jour, ce qui cache souvent une mauvaise nouvelle.`;
+    points.push(["⚠️", `Une chute de plus de ${SEUIL_CHUTE} % en un jour n'est pas une simple baisse « normale » : la baisse peut continuer. Lis l'actualité d'abord.`]);
+  }
+  return { phrase, points };
+}
+function bulleExplication(a) {
+  const e = explication(a);
+  return `<div class="explique"><div class="explique-tete">🤖 Pourquoi le robot a réagi</div><p>${esc(e.phrase)}</p>
+    <button class="btn btn-petit" data-action="explique-plus" data-v="${esc(cleAlerte(a))}">En savoir plus ›</button></div>`;
+}
+function fenetreExplication(cle) {
+  const a = D.alertes.find((x) => cleAlerte(x) === cle);
+  if (!a) return;
+  const e = explication(a);
+  ouvrirFenetre(`<h3>💡 ${esc(a.nom)} : pourquoi cette alerte ?</h3>
+    <p class="explique-phrase">${esc(e.phrase)}</p>
+    ${e.points.map(([i, t]) => `<div class="explique-point"><span>${i}</span><div>${t}</div></div>`).join("")}
+    ${a.type === "achat" ? `<details class="glossaire"><summary>📖 C'est quoi la « bande basse » ?</summary><p>Le robot calcule le prix moyen des 20 derniers jours, puis une zone autour de ce prix moyen (les « bandes de Bollinger »). Le prix reste dans cette zone environ 95 % du temps. Quand il passe <b>en dessous</b>, il est anormalement bas : ta stratégie achète à ce moment-là et revend quand il revient à la moyenne.</p></details>` : ""}
+    <p class="petit gris">Ce n'est pas un conseil : c'est l'application de ta stratégie. C'est toi qui décides.</p>
+    <div class="btn-groupe"><button class="btn btn-lime" data-fermer>J'ai compris</button></div>`);
 }
 
 // ================================================================ PAGE : Marché du jour
