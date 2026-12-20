@@ -11,6 +11,7 @@ import {
 import {
   getMessaging, getToken, onMessage, isSupported
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
+import { PARCOURS, GRADES, LEXIQUE, CITATIONS, VRAI_FAUX } from "./formation-contenu.js?v=15";
 
 // ---------------------------------------------------------------- configuration
 const firebaseConfig = {
@@ -29,7 +30,7 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 14;
+const VERSION_APPLI = 15;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -140,6 +141,7 @@ function demarrerDonnees() {
   ecoute(doc(db, "meta", "univers"), (s) => { D.univers = s.data()?.liste || []; rafraichir(); });
   ecoute(doc(db, "utilisateur", PID), (s) => {
     D.moi = s.data() || {};
+    D.moiOk = true;
     (D.moi.favoris || []).forEach((f) => suivreCours(f.s));
     majSerieVisites();
     if (D.moi.theme && D.moi.theme !== themeActuel()) appliquerTheme(D.moi.theme, true);
@@ -275,6 +277,7 @@ document.addEventListener("click", async (e) => {
     else if (a === "ajouter-symbole") await ajouterSymbole();
     else if (a === "reinit") fenetreReinit();
     else if (a === "confirmer-reinit") await reinitialiser();
+    else if (a.startsWith("f-")) actionFormation(a, v);
   } catch (err) {
     console.error(err);
     toast("❌ " + esc(err.message || err));
@@ -305,6 +308,11 @@ document.addEventListener("input", (e) => {
     etatUI[e.target.id] = e.target.value;
     const zone = document.getElementById(e.target.id + "-res");
     if (zone) zone.innerHTML = resultatsRecherche(e.target.value, e.target.id === "recherche-achat" ? "acheter" : "suivre");
+  }
+  if (e.target.id === "recherche-lexique") {
+    F.lexique = e.target.value;
+    const zone = document.getElementById("recherche-lexique-res");
+    if (zone) zone.innerHTML = resultatsLexique(F.lexique);
   }
   if (e.target.id === "achat-montant") majResumeAchat();
 });
@@ -1197,4 +1205,531 @@ async function preparerMessagesPremierPlan() {
       toast(`<b>${esc(t)}</b><br>${esc(b)}`, 7000);
     });
   } catch (e) { console.warn(e); }
+}
+
+// ================================================================ PAGE : Formation (cours, quiz, exercices, XP et grades)
+// Progression rangée dans utilisateur/{profil}.academie, donc la même sur le Mac et l'iPhone.
+//   l : leçons lues { "bourse_0": 1 }   q : meilleur score de chaque quiz { bourse: 4 }
+//   ex : bonnes réponses par exercice { calcul, graph, vf }   exXp : XP gagnés en exercices
+//   vfRecord : record du vrai/faux éclair   defi : { derniere, jours, serie, record, xp }
+const F = { s: null, x: null, vf: null, lexique: "" };
+const acad = () => D.moi.academie || {};
+const tousModules = () => PARCOURS.flatMap((n, ni) => n.modules.map((m) => ({ ...m, ni })));
+const moduleDe = (id) => tousModules().find((m) => m.id === id);
+const melange = (a, alea = Math.random) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(alea() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+const hasard = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
+const auPif = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const leconLue = (A, m, i) => !!A.l?.[`${m.id}_${i}`];
+const quizReussi = (A, m) => (A.q?.[m.id] || 0) >= Math.ceil(m.quiz.length * 0.6);
+const moduleFini = (A, m) => m.lecons.every((_, i) => leconLue(A, m, i)) && quizReussi(A, m);
+const niveauFini = (A, n) => n.modules.every((m) => moduleFini(A, m));
+const niveauOuvert = (A, ni) => ni === 0 || PARCOURS[ni - 1].modules.every((m) => quizReussi(A, m));
+
+function xpAcad(A = acad()) {
+  let xp = Object.keys(A.l || {}).length * 10;
+  for (const n of PARCOURS) {
+    for (const m of n.modules) {
+      const best = A.q?.[m.id] || 0;
+      xp += best * 10 + (best === m.quiz.length ? 25 : 0) + (moduleFini(A, m) ? 50 : 0);
+    }
+    if (niveauFini(A, n)) xp += 150;
+  }
+  return xp + (A.exXp || 0) + (A.defi?.xp || 0);
+}
+function gradeDe(xp) {
+  let i = 0; while (i + 1 < GRADES.length && xp >= GRADES[i + 1][0]) i++;
+  const [seuil, ico, nom] = GRADES[i], suivant = GRADES[i + 1];
+  return { i, ico, nom, seuil, suivant: suivant ? suivant[0] : null, nomSuivant: suivant?.[2], icoSuivant: suivant?.[1],
+    pct: suivant ? Math.round((xp - seuil) / (suivant[0] - seuil) * 100) : 100 };
+}
+function fusion(a, b) {
+  const r = { ...(a || {}) };
+  for (const [k, v] of Object.entries(b)) r[k] = v && typeof v === "object" && !Array.isArray(v) ? fusion(r[k], v) : v;
+  return r;
+}
+// Enregistre la progression, puis fête les XP gagnés (et un éventuel nouveau grade)
+function sauverAcad(chg) {
+  const avant = xpAcad();
+  D.moi.academie = fusion(D.moi.academie, chg);
+  sauverMoi({ academie: chg }).catch((e) => toast("❌ " + esc(e.message || e)));
+  const apres = xpAcad(), gagne = apres - avant;
+  if (gagne > 0) {
+    const ga = gradeDe(avant), gb = gradeDe(apres);
+    if (gb.i > ga.i) {
+      haptique("fort"); confettis();
+      ouvrirFenetre(`<div class="centre grade-monte"><div class="grade-monte-ico">${gb.ico}</div><div class="etiquette">Nouveau grade !</div>
+        <h2 style="margin:4px 0 6px">${esc(gb.nom)}</h2><p class="gris">Tu as maintenant ${apres} XP. ${gb.nomSuivant ? `Prochain grade : ${gb.icoSuivant} ${esc(gb.nomSuivant)} à ${gb.suivant} XP.` : "Tu as atteint le grade le plus haut. Respect !"}</p>
+        <button class="btn btn-lime" data-fermer>Continuer</button></div>`);
+    } else toast(`<span class="xp-gain">+${gagne} XP</span> ${gb.nomSuivant ? `· encore ${gb.suivant - apres} XP pour ${gb.icoSuivant} ${esc(gb.nomSuivant)}` : ""}`, 2200);
+  }
+  apresRendu.push(() => annoncerBadgesAcad());
+  rendre();
+}
+
+function badgesAcad(A = acad()) {
+  const ex = A.ex || {}, toutes = tousModules().every((m) => m.lecons.every((_, i) => leconLue(A, m, i)));
+  const nomsNiv = ["Bases acquises", "Investisseur malin", "Analyste certifié", "Expert confirmé", "Maître de la bourse"];
+  return [
+    ["📖", "Première leçon", "Lire ta première leçon", Object.keys(A.l || {}).length >= 1],
+    ["💯", "Sans faute", "Réussir un quiz à 100 %", tousModules().some((m) => (A.q?.[m.id] || 0) === m.quiz.length)],
+    ...PARCOURS.map((n, i) => [n.ico, nomsNiv[i], `Terminer le niveau « ${n.nom} »`, niveauFini(A, n)]),
+    ["🧮", "Calculatrice humaine", "50 calculs justes", (ex.calcul || 0) >= 50],
+    ["👁️", "Œil de lynx", "30 graphiques bien lus", (ex.graph || 0) >= 30],
+    ["⚡", "Éclair", "15 bonnes réponses au vrai ou faux éclair", (A.vfRecord || 0) >= 15],
+    ["📅", "Régulier", "Défi du jour 7 jours de suite", (A.defi?.record || 0) >= 7],
+    ["📚", "Rat de bibliothèque", "Lire toutes les leçons", toutes],
+  ].map(([ico, nom, desc, ok]) => ({ ico, nom, desc, ok: !!ok }));
+}
+function annoncerBadgesAcad() {
+  if (!D.moiOk) return;
+  const cle = "bipbourse-badges-acad", vus = new Set(JSON.parse(localStorage.getItem(cle) || "null") || []);
+  const premiereFois = !localStorage.getItem(cle);
+  const nouveaux = badgesAcad().filter((b) => b.ok && !vus.has(b.nom));
+  if (!nouveaux.length && !premiereFois) return;
+  nouveaux.forEach((b) => vus.add(b.nom));
+  localStorage.setItem(cle, JSON.stringify([...vus]));
+  if (premiereFois || !nouveaux.length) return;
+  setTimeout(() => { toast(`🏅 Nouveau badge : <b>${esc(nouveaux[0].ico + " " + nouveaux[0].nom)}</b>`, 4500); confettis(); }, 900);
+}
+
+// prochaine étape conseillée
+function prochaineEtape(A) {
+  for (const [ni, n] of PARCOURS.entries()) {
+    if (!niveauOuvert(A, ni)) break;
+    for (const m of n.modules) {
+      const i = m.lecons.findIndex((_, k) => !leconLue(A, m, k));
+      if (i >= 0) return { hash: `#formation/l/${m.id}/${i}`, texte: `${m.ico} ${m.titre} · leçon ${i + 1}`, ico: "📖" };
+      if (!quizReussi(A, m)) return { hash: `#formation/q/${m.id}`, texte: `${m.ico} Quiz : ${m.titre}`, ico: "❓" };
+    }
+  }
+  return null;
+}
+const jourDeLAnnee = () => { const a = aujourdhui(); return Math.floor((new Date(a) - new Date(a.slice(0, 4) + "-01-01")) / 864e5); };
+
+PAGES.formation = (arg) => {
+  const [vue, a1, a2] = (arg || "").split("/");
+  if (vue === "m") return pageModule(a1);
+  if (vue === "l") return pageLecon(a1, Number(a2) || 0);
+  if (vue === "q") return pageQuiz(a1);
+  if (vue === "defi") return pageDefi();
+  if (vue === "exo") return pageExo(a1);
+  if (vue === "lexique") return pageLexique();
+  return pageFormation();
+};
+const retourFormation = (h = "#formation", t = "Formation") => `<a class="retour" href="${h}">‹ ${esc(t)}</a>`;
+
+function carteGrade(A, compact = false) {
+  const xp = xpAcad(A), g = gradeDe(xp);
+  return `<div class="carte niveau-carte grade-carte">
+    <div class="niveau-tete"><div class="niveau-ico">${g.ico}</div>
+      <div style="flex:1"><div class="etiquette">Grade ${g.i + 1} / ${GRADES.length}</div><div class="niveau-nom">${esc(g.nom)}</div>
+        <div class="xp-barre"><div style="width:${g.pct}%"></div></div>
+        <div class="petit gris"><span class="chiffre">${xp} XP</span>${g.suivant ? ` · encore ${g.suivant - xp} XP pour ${g.icoSuivant} « ${esc(g.nomSuivant)} »` : " · grade maximum !"}</div></div>
+      ${compact ? "" : `<div class="serie" title="Défis du jour de suite"><div class="serie-feu">🔥</div><div class="chiffre">${A.defi?.derniere === aujourdhui() || A.defi?.derniere === hierParis() ? (A.defi?.serie || 0) : 0}</div><div class="petit gris">défi${(A.defi?.serie || 0) > 1 ? "s" : ""}</div></div>`}
+    </div></div>`;
+}
+const hierParis = () => new Date(Date.now() - 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
+
+function pageFormation() {
+  const A = acad();
+  const nbLecons = tousModules().reduce((s, m) => s + m.lecons.length, 0), lues = Object.keys(A.l || {}).length;
+  const nbQuiz = tousModules().length, reussis = tousModules().filter((m) => quizReussi(A, m)).length;
+  const suite = prochaineEtape(A);
+  const defiFait = A.defi?.derniere === aujourdhui();
+  const [cit, auteur] = CITATIONS[jourDeLAnnee() % CITATIONS.length];
+  let h = `<h1 class="titre-page">Formation</h1><p class="sous-titre">Apprends la bourse pas à pas : des leçons courtes, des quiz, des exercices. Chaque bonne réponse te fait gagner des XP et monter en grade.</p>
+    ${carteGrade(A)}
+    <div class="tuiles-formation">
+      <div class="tuile"><div class="etiquette">Leçons</div><div class="tuile-val">${lues} / ${nbLecons}</div></div>
+      <div class="tuile"><div class="etiquette">Quiz réussis</div><div class="tuile-val">${reussis} / ${nbQuiz}</div></div>
+      <div class="tuile"><div class="etiquette">Exercices</div><div class="tuile-val">${Object.values(A.ex || {}).reduce((s, x) => s + x, 0)}</div></div>
+    </div>
+    <div class="grille-2">
+      ${suite ? `<div class="carte carte-suite" data-action="ouvrir" data-v="${suite.hash}"><div class="etiquette">▶ Continuer</div><div class="suite-titre">${esc(suite.texte)}</div><div class="petit gris">Reprends là où tu t'es arrêté.</div></div>`
+        : `<div class="carte carte-suite"><div class="etiquette">🎓 Parcours terminé</div><div class="suite-titre">Tu as tout appris !</div><div class="petit gris">Entretiens tes réflexes avec les exercices et le défi du jour.</div></div>`}
+      <div class="carte carte-defi ${defiFait ? "fait" : ""}" data-action="${defiFait ? "" : "f-defi"}"><div class="etiquette">🎯 Défi du jour</div>
+        <div class="suite-titre">${defiFait ? "✅ Fait aujourd'hui" : "5 questions · jusqu'à 70 XP"}</div>
+        <div class="petit gris">${defiFait ? `Score : ${A.defi?.score ?? "—"} / 5. Reviens demain pour garder ta série 🔥` : "Un nouveau défi chaque jour. Enchaîne les jours pour faire grimper ta série."}</div></div>
+    </div>
+    <h2 class="titre-section">🏋️ S'entraîner</h2>
+    <div class="exos">
+      <div class="exo" data-action="ouvrir" data-v="#formation/exo/calcul"><div class="exo-ico">🧮</div><div class="exo-nom">Calcul express</div><div class="petit gris">Gains, PER, stop, frais… ${A.ex?.calcul || 0} justes</div></div>
+      <div class="exo" data-action="ouvrir" data-v="#formation/exo/graph"><div class="exo-ico">🕯️</div><div class="exo-nom">Lis le graphique</div><div class="petit gris">Tendances et Bollinger · ${A.ex?.graph || 0} justes</div></div>
+      <div class="exo" data-action="ouvrir" data-v="#formation/exo/vf"><div class="exo-ico">⚡</div><div class="exo-nom">Vrai ou faux éclair</div><div class="petit gris">60 secondes · record ${A.vfRecord || 0}</div></div>
+      <div class="exo" data-action="ouvrir" data-v="#formation/lexique"><div class="exo-ico">📖</div><div class="exo-nom">Lexique</div><div class="petit gris">${LEXIQUE.length} mots de la bourse expliqués</div></div>
+    </div>
+    <h2 class="titre-section">🗺️ Le parcours</h2>`;
+  PARCOURS.forEach((n, ni) => {
+    const ouvert = niveauOuvert(A, ni), fini = niveauFini(A, n);
+    const faits = n.modules.filter((m) => moduleFini(A, m)).length;
+    h += `<div class="carte niveau-formation ${ouvert ? "" : "verrou"} ${fini ? "fini" : ""}">
+      <div class="ligne"><div><div class="etiquette">Niveau ${ni + 1}${fini ? " · ✅ terminé (+150 XP)" : ""}</div><h3 style="margin:2px 0 2px">${n.ico} ${esc(n.nom)}</h3><div class="petit gris">${esc(n.desc)}</div></div>
+        <div class="niv-compte">${ouvert ? `${faits}/${n.modules.length}` : "🔒"}</div></div>
+      ${ouvert ? "" : `<div class="petit orange" style="margin-top:8px">Réussis tous les quiz du niveau ${ni} pour débloquer.</div>`}
+      <div class="modules">${n.modules.map((m) => {
+        const lu = m.lecons.filter((_, i) => leconLue(A, m, i)).length, best = A.q?.[m.id];
+        const p = Math.round((lu + (quizReussi(A, m) ? 1 : 0)) / (m.lecons.length + 1) * 100);
+        return `<div class="module ${moduleFini(A, m) ? "fini" : ""}" ${ouvert ? `data-action="ouvrir" data-v="#formation/m/${m.id}"` : ""}>
+          <div class="module-ico">${moduleFini(A, m) ? "✅" : m.ico}</div>
+          <div style="flex:1;min-width:0"><div class="module-titre">${esc(m.titre)}</div><div class="petit gris">${esc(m.resume)}</div>
+            <div class="mini-barre"><div style="width:${p}%"></div></div>
+            <div class="petit gris">${lu}/${m.lecons.length} leçons · quiz ${best != null ? `${best}/${m.quiz.length}` : "à faire"}</div></div></div>`;
+      }).join("")}</div></div>`;
+  });
+  const badges = badgesAcad(A), nbOk = badges.filter((b) => b.ok).length;
+  apresRendu.push(() => annoncerBadgesAcad());
+  const xp = xpAcad(A), gi = gradeDe(xp).i;
+  h += `<div class="carte citation"><div class="citation-texte">« ${esc(cit)} »</div><div class="petit gris">— ${esc(auteur)}</div></div>
+    <div class="carte"><div class="ligne"><h3 style="margin:0">Badges de la Formation</h3><span class="petit gris">${nbOk} / ${badges.length}</span></div>
+      <div class="badges">${badges.map((b) => `<div class="badge ${b.ok ? "ok" : ""}"><div class="badge-ico">${b.ok ? b.ico : "🔒"}</div><div class="badge-nom">${esc(b.nom)}</div><div class="badge-desc">${esc(b.desc)}</div></div>`).join("")}</div></div>
+    <div class="carte"><h3>Les grades</h3><div class="grades">${GRADES.map(([s, ico, nom], i) => `<div class="grade ${i < gi ? "passe" : i === gi ? "actuel" : ""}"><span class="grade-ico">${ico}</span><span class="grade-nom">${esc(nom)}</span><span class="chiffre petit gris">${s} XP</span></div>`).join("")}</div>
+      <p class="petit gris" style="margin:12px 0 0">Comment gagner des XP : leçon lue +10 · bonne réponse à un quiz +10 · quiz parfait +25 · module terminé +50 · niveau terminé +150 · défi du jour jusqu'à +70 · exercices +3 à +10.</p></div>`;
+  return h;
+}
+
+function pageModule(id) {
+  const m = moduleDe(id), A = acad();
+  if (!m || !niveauOuvert(A, m.ni)) return retourFormation() + `<div class="carte vide">Ce module est encore verrouillé.</div>`;
+  const best = A.q?.[m.id];
+  return `${retourFormation()}<h1 class="titre-page">${m.ico} ${esc(m.titre)}</h1><p class="sous-titre">Niveau ${m.ni + 1} · ${esc(PARCOURS[m.ni].nom)} — ${esc(m.resume)}</p>
+    <div class="carte">${m.lecons.map((l, i) => `<div class="liste-ligne" data-action="ouvrir" data-v="#formation/l/${m.id}/${i}">
+      <div style="display:flex;gap:12px;align-items:center"><span class="pastille-lecon ${leconLue(A, m, i) ? "ok" : ""}">${leconLue(A, m, i) ? "✓" : i + 1}</span><div><div class="nom">${esc(l.t)}</div><div class="petit gris">${leconLue(A, m, i) ? "Lue · +10 XP" : "+10 XP"}</div></div></div><span class="gris">›</span></div>`).join("")}
+      <div class="liste-ligne" data-action="f-quiz" data-v="${m.id}"><div style="display:flex;gap:12px;align-items:center"><span class="pastille-lecon quiz ${quizReussi(A, m) ? "ok" : ""}">${quizReussi(A, m) ? "✓" : "?"}</span><div><div class="nom">Quiz du module</div><div class="petit gris">${m.quiz.length} questions · ${best != null ? `meilleur score ${best}/${m.quiz.length}` : `réussi à partir de ${Math.ceil(m.quiz.length * 0.6)} bonnes réponses`}</div></div></div><span class="gris">›</span></div></div>`;
+}
+
+function pageLecon(id, i) {
+  const m = moduleDe(id), A = acad();
+  if (!m || !niveauOuvert(A, m.ni) || !m.lecons[i]) return retourFormation() + `<div class="carte vide">Leçon introuvable.</div>`;
+  const l = m.lecons[i], lu = leconLue(A, m, i), dernier = i === m.lecons.length - 1;
+  return `${retourFormation(`#formation/m/${m.id}`, m.titre)}
+    <div class="lecon-points">${m.lecons.map((_, k) => `<i class="${k === i ? "ici" : leconLue(A, m, k) ? "ok" : ""}"></i>`).join("")}</div>
+    <div class="etiquette">${m.ico} ${esc(m.titre)} · leçon ${i + 1} / ${m.lecons.length}</div>
+    <h1 class="titre-lecon">${esc(l.t)}</h1>
+    <div class="carte lecon-texte">${l.c}</div>
+    <div class="carte a-retenir"><div class="etiquette">📌 À retenir</div><ul>${l.k.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+    ${l.ex ? `<div class="carte exemple"><div class="etiquette">💡 Exemple</div><p>${esc(l.ex)}</p></div>` : ""}
+    <div class="btn-groupe lecon-boutons">
+      ${i > 0 ? `<button class="btn" data-action="ouvrir" data-v="#formation/l/${m.id}/${i - 1}">‹ Précédente</button>` : ""}
+      <button class="btn btn-lime" data-action="f-lu" data-v="${m.id}/${i}">${lu ? "" : "✓ J'ai compris · +10 XP · "}${dernier ? "Passer au quiz ›" : "Leçon suivante ›"}</button>
+    </div>`;
+}
+
+// ---------- quiz de module et défi du jour : même moteur
+function preparerQuestion(q, alea = Math.random) {
+  const ordre = melange(q.choix.map((t, i) => ({ t, ok: i === q.b })), alea);
+  return { q: q.q, choix: ordre, e: q.e };
+}
+function demarrerQuiz(id) {
+  const m = moduleDe(id);
+  F.s = { type: "quiz", id, titre: m.titre, ico: m.ico, qs: melange(m.quiz).map((q) => preparerQuestion(q)), i: 0, score: 0, rep: null, fini: false };
+  location.hash = `#formation/q/${id}`;
+  if (routeActuelle().arg === `q/${id}`) rendre();
+}
+function demarrerDefi() {
+  const A = acad(), auj = aujourdhui();
+  if (A.defi?.derniere === auj) { toast("Défi déjà fait aujourd'hui. Reviens demain !"); return; }
+  // tirage fixe pour la journée, parmi les niveaux débloqués + vrai/faux
+  let g = Number(auj.replaceAll("-", "")) % 233280;
+  const alea = () => (g = (g * 9301 + 49297) % 233280) / 233280;
+  const pool = PARCOURS.flatMap((n, ni) => niveauOuvert(A, ni) ? n.modules.flatMap((m) => m.quiz) : []);
+  const vf = VRAI_FAUX.map(([t, v, e]) => ({ q: "Vrai ou faux : " + t, choix: ["Vrai", "Faux"], b: v ? 0 : 1, e }));
+  const qs = [...melange(pool, alea).slice(0, 3), ...melange(vf, alea).slice(0, 2)];
+  F.s = { type: "defi", titre: "Défi du jour", ico: "🎯", qs: melange(qs, alea).map((q) => q.choix.length === 2 ? { q: q.q, choix: q.choix.map((t, i) => ({ t, ok: i === q.b })), e: q.e } : preparerQuestion(q, alea)), i: 0, score: 0, rep: null, fini: false };
+  location.hash = "#formation/defi";
+  if (routeActuelle().arg === "defi") rendre();
+}
+function blocQuestionSession(s, actRep, actSuiv) {
+  const q = s.qs ? s.qs[s.i] : s.q;
+  const ok = s.rep != null && q.choix[s.rep].ok;
+  return `<div class="carte question-carte">
+    ${q.svg || ""}
+    <div class="question">${esc(q.q)}</div>
+    <div class="choix ${q.choix.length === 2 ? "choix-2" : ""}">${q.choix.map((c, k) => {
+      const cls = s.rep == null ? "" : c.ok ? "bon" : k === s.rep ? "faux" : "eteint";
+      return `<button class="btn choix-btn ${cls}" ${s.rep == null ? `data-action="${actRep}" data-v="${k}"` : "disabled"}>${esc(c.t)}</button>`;
+    }).join("")}</div>
+    ${s.rep != null ? `<div class="correction ${ok ? "ok" : "ko"}"><b>${ok ? auPif(["✅ Bravo !", "✅ Exact !", "✅ Parfait !", "✅ Bien vu !"]) : "❌ Pas tout à fait."}</b> ${esc(q.e)}</div>
+      <button class="btn btn-lime btn-suivant" data-action="${actSuiv}">${s.qs && s.i === s.qs.length - 1 ? "Voir mon résultat ›" : "Question suivante ›"}</button>` : ""}
+  </div>`;
+}
+function pageQuiz(id) {
+  const m = moduleDe(id);
+  if (!m || !niveauOuvert(acad(), m.ni)) return retourFormation() + `<div class="carte vide">Ce quiz est encore verrouillé.</div>`;
+  if (!F.s || F.s.type !== "quiz" || F.s.id !== id) { demarrerQuizSilencieux(id); }
+  return pageSession(F.s, `#formation/m/${id}`, m.titre);
+}
+function demarrerQuizSilencieux(id) {
+  const m = moduleDe(id);
+  F.s = { type: "quiz", id, titre: m.titre, ico: m.ico, qs: melange(m.quiz).map((q) => preparerQuestion(q)), i: 0, score: 0, rep: null, fini: false };
+}
+function pageDefi() {
+  if (!F.s || F.s.type !== "defi") {
+    const A = acad();
+    return `${retourFormation()}<h1 class="titre-page">🎯 Défi du jour</h1><div class="carte centre">${A.defi?.derniere === aujourdhui() ? `<p>✅ Tu as déjà relevé le défi aujourd'hui (${A.defi?.score ?? "—"} / 5).</p><p class="gris">Reviens demain pour garder ta série !</p>` : `<p>5 questions tirées de tout ce que tu as débloqué.</p><button class="btn btn-lime" data-action="f-defi">C'est parti !</button>`}</div>`;
+  }
+  return pageSession(F.s, "#formation", "Formation");
+}
+function pageSession(s, retourH, retourT) {
+  if (s.fini) {
+    const total = s.qs.length, parfait = s.score === total;
+    const reussi = s.score >= Math.ceil(total * 0.6);
+    return `${retourFormation(retourH, retourT)}<div class="carte centre resultat ${parfait ? "parfait" : ""}">
+      <div class="resultat-ico">${parfait ? "🏆" : reussi ? "🎉" : "💪"}</div>
+      <div class="etiquette">${esc(s.titre)}</div>
+      <div class="gros-chiffre">${s.score} / ${total}</div>
+      <p>${parfait ? "Sans faute ! Tu maîtrises le sujet." : reussi ? (s.type === "quiz" ? "Quiz réussi ! Le module avance." : "Beau score !") : (s.type === "quiz" ? `Il faut ${Math.ceil(total * 0.6)} bonnes réponses pour réussir. Relis les leçons et réessaie, tu vas y arriver.` : "Continue à t'entraîner, ça viendra !")}</p>
+      ${s.xpGagne ? `<p class="xp-gain gros">+${s.xpGagne} XP</p>` : s.type === "quiz" ? `<p class="petit gris">Pas de nouveaux XP : il faut battre ton meilleur score (${acad().q?.[s.id] ?? 0}/${total}).</p>` : ""}
+      <div class="btn-groupe" style="justify-content:center">
+        ${s.type === "quiz" ? `<button class="btn" data-action="f-quiz" data-v="${s.id}">↺ Recommencer</button>` : ""}
+        <button class="btn btn-lime" data-action="ouvrir" data-v="#formation">Retour à la Formation</button>
+      </div></div>`;
+  }
+  return `${retourFormation(retourH, retourT)}
+    <div class="ligne"><div class="etiquette">${s.ico} ${esc(s.titre)} · question ${s.i + 1} / ${s.qs.length}</div><div class="chiffre petit">✅ ${s.score}</div></div>
+    <div class="quiz-progres">${s.qs.map((_, k) => `<i class="${k < s.i ? "fait" : k === s.i ? "ici" : ""}"></i>`).join("")}</div>
+    ${blocQuestionSession(s, "f-rep", "f-suiv")}`;
+}
+function finirSession(s) {
+  s.fini = true;
+  const A = acad();
+  if (s.type === "quiz") {
+    const avant = A.q?.[s.id] || 0;
+    if (s.score > avant) { const chg = { q: { [s.id]: s.score } }; s.xpGagne = xpAcad(fusion(A, chg)) - xpAcad(A); sauverAcad(chg); }
+    else rendre();
+    if (s.score === s.qs.length) confettis();
+  } else if (s.type === "defi") {
+    const auj = aujourdhui(), d = A.defi || {};
+    const serie = d.derniere === hierParis() ? (d.serie || 0) + 1 : 1;
+    const gain = 20 + s.score * 10;
+    s.xpGagne = gain;
+    sauverAcad({ defi: { derniere: auj, score: s.score, jours: (d.jours || 0) + 1, serie, record: Math.max(serie, d.record || 0), xp: (d.xp || 0) + gain } });
+    if (s.score === s.qs.length) confettis();
+  }
+}
+
+// ---------- exercices
+function questionChiffres(q, bonne, fausses, fmt, e) {
+  const vus = new Set(), choix = [];
+  const ajoute = (v, ok) => { if (v == null || !isFinite(v)) return; const t = fmt(v); if (vus.has(t)) return; vus.add(t); choix.push({ t, ok }); };
+  ajoute(bonne, true);
+  fausses.forEach((f) => { if (choix.length < 4) ajoute(f, false); });
+  for (let k = 1; choix.length < 4 && k < 30; k++) ajoute(bonne * (1 + (k % 2 ? 1 : -1) * 0.15 * Math.ceil(k / 2)), false);
+  return { q, choix: melange(choix), e };
+}
+const eur = (v) => nb(v) + " €";
+const pc1 = (v) => nb(v, 1) + " %";
+const GEN_CALCUL = [
+  () => { const a = hasard(10, 150), p = auPif([-30, -20, -15, -10, -5, 5, 10, 15, 20, 25, 40]), b = Math.round(a * (1 + p / 100) * 100) / 100, r = (b - a) / a * 100;
+    return questionChiffres(`Tu achètes à ${eur(a)} et tu revends à ${eur(b)}. Quel est ton gain (ou ta perte) en % ?`, r, [(b - a) / b * 100, -r, r * 2], (v) => pct(v, 1), `(${nb(b)} − ${nb(a)}) ÷ ${nb(a)} × 100 = ${pct(r, 1)}. On divise toujours par le prix d'achat.`); },
+  () => { const x = auPif([10, 20, 25, 30, 40, 50, 60, 75, 80]), r = x / (100 - x) * 100;
+    return questionChiffres(`Une action perd ${x} %. Quelle hausse lui faut-il pour revenir à son prix de départ ?`, r, [x, x * 1.5, x / 2], (v) => "+" + nb(v, 1) + " %", `Après −${x} %, il reste ${100 - x} % du prix. Il faut ${x} ÷ ${100 - x} × 100 = +${nb(r, 1)} % pour revenir.`); },
+  () => { const bpa = hasard(2, 9), per = hasard(8, 35), prix = bpa * per;
+    return questionChiffres(`Une action vaut ${eur(prix)} et son bénéfice par action est de ${eur(bpa)}. Quel est son PER ?`, per, [bpa / prix * 100, per + hasard(3, 8), Math.max(1, per - hasard(3, 6))], (v) => nb(v, 1), `PER = prix ÷ bénéfice par action = ${nb(prix)} ÷ ${nb(bpa)} = ${per}.`); },
+  () => { const div = auPif([1, 1.5, 2, 2.5, 3, 4, 5]), prix = hasard(25, 120), r = div / prix * 100;
+    return questionChiffres(`Dividende de ${eur(div)} par an, action à ${eur(prix)}. Quel est le rendement ?`, r, [prix / div, r * 2, div], pc1, `Rendement = dividende ÷ prix × 100 = ${nb(div)} ÷ ${nb(prix)} × 100 = ${nb(r, 1)} %.`); },
+  () => { const t = auPif([2, 3, 4, 6, 8, 9, 12]), r = 72 / t;
+    return questionChiffres(`Avec la règle de 72, en combien d'années ton argent double-t-il à ${t} % par an ?`, r, [100 / t, r * 2, t * 2], (v) => nb(v, 1) + " ans", `72 ÷ ${t} = ${nb(r, 1)} ans.`); },
+  () => { const m = auPif([10, 20, 25, 50, 100, 200, 500]), r = 2 / m * 100;
+    return questionChiffres(`Frais de 1 € par ordre. Tu achètes puis revends pour ${eur(m)}. Combien de % les frais te coûtent-ils au total ?`, r, [1 / m * 100, r * 10, r / 10], (v) => nb(v, v < 1 ? 2 : 1) + " %", `Un aller-retour = 2 ordres = 2 €. 2 ÷ ${m} × 100 = ${nb(r, r < 1 ? 2 : 1)} %. Sur de petits montants, les frais pèsent lourd.`); },
+  () => { const a = hasard(20, 180), r = a * 0.92;
+    return questionChiffres(`Le robot achète à ${eur(a)}. À quel prix son stop de protection (−8 %) se déclenche-t-il ?`, r, [a * 0.8, a - 8, a * 1.08], eur, `${nb(a)} × 0,92 = ${eur(r)}.`); },
+  () => { const a = hasard(20, 120), mt = hasard(10, 40), haut = Math.round(a * (1 + mt / 100) * 100) / 100, r = haut * 0.85;
+    return questionChiffres(`Achat à ${eur(a)}. Le prix monte jusqu'à ${eur(haut)}. Où se trouve le stop suiveur à −15 % ?`, r, [a * 0.85, haut * 0.92, a * 0.92], eur, `Le stop suiveur part du plus haut : ${nb(haut)} × 0,85 = ${eur(r)}.`); },
+  () => { const c = auPif([500, 1000, 2000, 5000]), rq = auPif([1, 2]), st = auPif([4, 5, 8, 10]), r = c * rq / st;
+    return questionChiffres(`Capital de ${eur(c)}. Tu acceptes de risquer ${rq} % par position, avec un stop à −${st} %. Combien peux-tu investir au maximum ?`, r, [c * rq / 100, c * st / 100, r / 2], eur, `Risque accepté = ${rq} % × ${nb(c, 0)} = ${eur(c * rq / 100)}. Montant = ${eur(c * rq / 100)} ÷ ${st} % = ${eur(r)}.`); },
+  () => { const p = hasard(10, 250), mil = auPif([50, 100, 200, 400, 1000]), r = p * mil / 1000;
+    return questionChiffres(`Action à ${eur(p)}, ${mil} millions d'actions. Quelle est la capitalisation ?`, r, [r * 10, r / 10, r * 100], (v) => nb(v, v < 10 ? 2 : 1) + " Md€", `${nb(p)} € × ${mil} millions = ${nb(r, 1)} milliards d'euros.`); },
+  () => { const t = auPif([5, 7, 8, 10]), n = auPif([2, 3, 5]), r = 1000 * (1 + t / 100) ** n;
+    return questionChiffres(`1 000 € placés à ${t} % par an, gains réinvestis. Combien après ${n} ans ?`, r, [1000 * (1 + t * n / 100), 1000 + t * n, r * 1.1], eur, `Intérêts composés : 1 000 × 1,${String(t).padStart(2, "0")}^${n} = ${eur(r)}. Les gains produisent eux aussi des gains.`); },
+  () => { const p = auPif([40, 50, 60]), g = auPif([20, 30, 40]), l = auPif([10, 15, 20]), r = p / 100 * g - (1 - p / 100) * l;
+    return questionChiffres(`Une stratégie gagne ${p} % du temps (+${g} € en moyenne) et perd ${100 - p} % du temps (−${l} € en moyenne). Espérance par trade ?`, r, [g - l, p / 100 * g, -r], (v) => signe(v), `${p} % × ${g} − ${100 - p} % × ${l} = ${signe(r)} par trade.`); },
+  () => { const ca = auPif([100, 200, 400, 500, 800]), b = Math.round(ca * auPif([5, 8, 10, 12, 15, 20, 25]) / 100), r = b / ca * 100;
+    return questionChiffres(`Chiffre d'affaires de ${ca} M€, bénéfice net de ${b} M€. Quelle est la marge nette ?`, r, [ca / b, r * 2, 100 - r], pc1, `Marge = bénéfice ÷ chiffre d'affaires = ${b} ÷ ${ca} = ${nb(r, 1)} %.`); },
+];
+
+function serieGraph(n, depart, derive, bruit, rappel = 0) {
+  const c = [depart];
+  for (let i = 1; i < n; i++) { const p = c[i - 1]; c.push(p * (1 + derive + (Math.random() - 0.5) * 2 * bruit + rappel * (depart - p) / p)); }
+  return c;
+}
+function bougies(closes) {
+  return closes.map((cl, i) => {
+    const o = i ? closes[i - 1] * (1 + (Math.random() - 0.5) * 0.006) : cl * 0.995;
+    return { o, c: cl, h: Math.max(o, cl) * (1 + Math.random() * 0.008), l: Math.min(o, cl) * (1 - Math.random() * 0.008) };
+  });
+}
+function svgBougies(bg, bandes) {
+  const W = 340, H = 170, m = 8, n = bg.length;
+  const vals = bg.flatMap((b) => [b.h, b.l]).concat(bandes ? [...bandes.h, ...bandes.b].filter((x) => x != null) : []);
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const X = (i) => m + (i + 0.5) * (W - 2 * m) / n, Y = (v) => m + (1 - (v - min) / (max - min)) * (H - 2 * m), w = Math.max(2, (W - 2 * m) / n * 0.62);
+  let s = `<svg class="graph-exo" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Graphique d'exercice">`;
+  if (bandes) {
+    const ch = (arr) => arr.map((v, i) => v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).filter(Boolean);
+    const h = ch(bandes.h), b = ch(bandes.b);
+    s += `<path d="M${h.join("L")}L${[...b].reverse().join("L")}Z" fill="#fff" fill-opacity=".06"/><path d="M${h.join("L")}" fill="none" stroke="#8a8a96" stroke-width="1"/><path d="M${b.join("L")}" fill="none" stroke="#8a8a96" stroke-width="1"/><path d="M${ch(bandes.m).join("L")}" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  }
+  bg.forEach((b, i) => {
+    const coulB = b.c >= b.o ? "var(--hausse)" : "var(--rouge)";
+    s += `<line x1="${X(i)}" x2="${X(i)}" y1="${Y(b.h)}" y2="${Y(b.l)}" style="stroke:${coulB}" stroke-width="1"/><rect x="${X(i) - w / 2}" y="${Y(Math.max(b.o, b.c))}" width="${w}" height="${Math.max(1.2, Math.abs(Y(b.o) - Y(b.c)))}" style="fill:${coulB}" rx="1"/>`;
+  });
+  return s + `</svg>${bandes ? `<div class="petit gris legende-exo">Pointillés : moyenne 20 jours · traits gris : bandes de Bollinger</div>` : ""}`;
+}
+function questionGraph() {
+  const type = auPif(["tendance", "tendance", "bollinger", "robot"]);
+  if (type === "tendance") {
+    const sc = auPif(["haus", "bais", "lat"]);
+    let cl, ok = false;
+    for (let t = 0; t < 60 && !ok; t++) {
+      cl = sc === "haus" ? serieGraph(40, 50, 0.007, 0.014) : sc === "bais" ? serieGraph(40, 50, -0.007, 0.014) : serieGraph(40, 50, 0, 0.009, 0.2);
+      const ch = cl.at(-1) / cl[0] - 1;
+      ok = sc === "haus" ? ch > 0.18 : sc === "bais" ? ch < -0.16 : Math.abs(ch) < 0.03 && Math.max(...cl) / Math.min(...cl) < 1.12;
+    }
+    const noms = { haus: "Haussière", bais: "Baissière", lat: "Latérale (sans direction)" };
+    const expl = { haus: "Les sommets et les creux sont de plus en plus hauts : la tendance est haussière.", bais: "Les sommets et les creux sont de plus en plus bas : la tendance est baissière.", lat: "Le prix fait des allers-retours entre deux niveaux sans vraie direction : c'est une tendance latérale." };
+    return { q: "Quelle est la tendance de ce graphique ?", svg: svgBougies(bougies(cl)), choix: ["haus", "bais", "lat"].map((k) => ({ t: noms[k], ok: k === sc })), e: expl[sc] };
+  }
+  const sc = auPif(["sous", "sous", "entre", "dessus"]);
+  let cl = serieGraph(56, 50, 0, 0.012, 0.12);
+  if (sc === "sous") { const k = hasard(2, 3); for (let i = cl.length - k; i < cl.length; i++) cl[i] = cl[i - 1] * (1 - 0.028 - Math.random() * 0.02); }
+  if (sc === "dessus") { const k = hasard(2, 3); for (let i = cl.length - k; i < cl.length; i++) cl[i] = cl[i - 1] * (1 + 0.028 + Math.random() * 0.02); }
+  const bd = bollingerSerie(cl), der = cl.at(-1), bas = bd.b.at(-1), haut = bd.h.at(-1);
+  const pos = der < bas ? "sous" : der > haut ? "dessus" : "entre";
+  const vue = (arr) => arr.slice(16);
+  const svg = svgBougies(bougies(cl).slice(16), { m: vue(bd.m), h: vue(bd.h), b: vue(bd.b) });
+  if (type === "robot") {
+    const alerte = pos === "sous";
+    return { q: "Le robot BipBourse lancerait-il une alerte d'achat sur la dernière bougie ?", svg, choix: [{ t: "Oui, alerte d'achat", ok: alerte }, { t: "Non, pas d'alerte", ok: !alerte }],
+      e: alerte ? "Le dernier prix est passé sous la bande de Bollinger basse : c'est exactement le signal du robot (avant de vérifier l'actualité)." : `Le dernier prix est ${pos === "dessus" ? "au-dessus de la bande haute" : "entre les deux bandes"}. Le robot n'achète que sous la bande basse.` };
+  }
+  const noms = { sous: "Sous la bande basse", entre: "Entre les deux bandes", dessus: "Au-dessus de la bande haute" };
+  return { q: "Où se trouve le dernier prix par rapport aux bandes de Bollinger ?", svg, choix: ["sous", "entre", "dessus"].map((k) => ({ t: noms[k], ok: k === pos })),
+    e: { sous: "Il est passé sous la bande basse : un prix anormalement bas par rapport à son habitude récente. C'est le signal d'achat du robot.", entre: "Il reste entre les deux bandes : rien d'anormal, c'est là que le prix passe la plupart du temps.", dessus: "Il dépasse la bande haute : le prix est monté anormalement vite. Le RSI serait sûrement en surachat." }[pos] };
+}
+function nouvelleQuestionExo(type) { return type === "calcul" ? auPif(GEN_CALCUL)() : questionGraph(); }
+
+function pageExo(type) {
+  if (type === "vf") return pageVraiFaux();
+  if (!["calcul", "graph"].includes(type)) return pageFormation();
+  if (!F.x || F.x.type !== type) F.x = { type, q: nouvelleQuestionExo(type), rep: null, score: 0, total: 0, combo: 0, xp: 0 };
+  const x = F.x, A = acad();
+  const titre = type === "calcul" ? "🧮 Calcul express" : "🕯️ Lis le graphique";
+  return `${retourFormation()}<h1 class="titre-page">${titre}</h1>
+    <p class="sous-titre">${type === "calcul" ? "Des calculs de vrai investisseur, à faire de tête (ou avec la calculatrice). +5 XP par bonne réponse, +5 bonus tous les 5 d'affilée." : "Des graphiques inventés, comme dans la vraie vie. +5 XP par bonne réponse, +5 bonus tous les 5 d'affilée."}</p>
+    <div class="tuiles-formation">
+      <div class="tuile"><div class="etiquette">Cette session</div><div class="tuile-val">${x.score} / ${x.total}</div></div>
+      <div class="tuile"><div class="etiquette">Combo</div><div class="tuile-val">${x.combo ? "🔥 " + x.combo : "0"}</div></div>
+      <div class="tuile"><div class="etiquette">Total justes</div><div class="tuile-val">${A.ex?.[type] || 0}</div></div>
+    </div>
+    ${blocQuestionSession(x, "f-x-rep", "f-x-suiv")}`;
+}
+
+function pageVraiFaux() {
+  const v = F.vf, A = acad();
+  if (!v || v.etat === "pret") {
+    return `${retourFormation()}<h1 class="titre-page">⚡ Vrai ou faux éclair</h1><p class="sous-titre">60 secondes pour répondre à un maximum d'affirmations. +3 XP par bonne réponse.</p>
+      <div class="carte centre"><div class="resultat-ico">⏱️</div><p>Ton record : <b class="chiffre">${A.vfRecord || 0}</b></p><button class="btn btn-lime btn-large" data-action="f-vf-go">Lancer le chrono</button></div>`;
+  }
+  if (v.etat === "fini") {
+    return `${retourFormation()}<h1 class="titre-page">⚡ Vrai ou faux éclair</h1><div class="carte centre resultat ${v.record ? "parfait" : ""}">
+      <div class="resultat-ico">${v.record ? "🏆" : "⏱️"}</div><div class="etiquette">Temps écoulé</div><div class="gros-chiffre">${v.score} bonne${v.score > 1 ? "s" : ""} réponse${v.score > 1 ? "s" : ""}</div>
+      <p class="gris">${v.faux} erreur${v.faux > 1 ? "s" : ""}${v.record ? " · 🎉 Nouveau record !" : ` · record : ${A.vfRecord || 0}`}</p>
+      ${v.score ? `<p class="xp-gain gros">+${v.score * 3} XP</p>` : ""}
+      ${v.erreurs.length ? `<div class="erreurs-vf">${v.erreurs.slice(0, 6).map(([t, ok, e]) => `<div class="petit"><b>${ok ? "VRAI" : "FAUX"}</b> · ${esc(t)}<div class="gris">${esc(e)}</div></div>`).join("")}</div>` : ""}
+      <div class="btn-groupe" style="justify-content:center"><button class="btn btn-lime" data-action="f-vf-go">↺ Rejouer</button><button class="btn" data-action="ouvrir" data-v="#formation">Retour</button></div></div>`;
+  }
+  const [t] = v.liste[v.i];
+  const reste = Math.max(0, Math.ceil((v.fin - Date.now()) / 1000));
+  return `${retourFormation()}<div class="ligne"><div class="etiquette">⚡ Vrai ou faux éclair</div><div class="chiffre">✅ ${v.score}</div></div>
+    <div class="chrono"><div id="chrono-barre" style="width:${reste / 60 * 100}%"></div></div><div class="centre chiffre petit" id="chrono-txt">${reste} s</div>
+    <div class="carte question-carte"><div class="question vf-question">${esc(t)}</div>
+      <div class="choix choix-2"><button class="btn choix-btn vf-vrai" data-action="f-vf" data-v="1">👍 Vrai</button><button class="btn choix-btn vf-faux" data-action="f-vf" data-v="0">👎 Faux</button></div>
+      ${v.dernier ? `<div class="correction ${v.dernier.ok ? "ok" : "ko"} petit"><div class="gris">Question précédente : « ${esc(v.dernier.t)} »</div>${v.dernier.ok ? "✅" : "❌"} ${esc(v.dernier.e)}</div>` : ""}</div>`;
+}
+function lancerVraiFaux() {
+  clearInterval(F.vfMinuteur);
+  F.vf = { etat: "jeu", liste: melange(VRAI_FAUX), i: 0, score: 0, faux: 0, erreurs: [], fin: Date.now() + 60000, dernier: null };
+  F.vfMinuteur = setInterval(() => {
+    const v = F.vf;
+    if (!v || v.etat !== "jeu") { clearInterval(F.vfMinuteur); return; }
+    const reste = Math.max(0, (v.fin - Date.now()) / 1000);
+    const b = document.getElementById("chrono-barre"), t = document.getElementById("chrono-txt");
+    if (b) b.style.width = reste / 60 * 100 + "%";
+    if (t) t.textContent = Math.ceil(reste) + " s";
+    if (reste <= 0) finirVraiFaux();
+  }, 250);
+  rendre();
+}
+function finirVraiFaux() {
+  clearInterval(F.vfMinuteur);
+  const v = F.vf, A = acad();
+  v.etat = "fini";
+  v.record = v.score > (A.vfRecord || 0);
+  const chg = {};
+  if (v.score) { chg.exXp = (A.exXp || 0) + v.score * 3; chg.ex = { vf: (A.ex?.vf || 0) + v.score }; }
+  if (v.record) chg.vfRecord = v.score;
+  if (v.record && v.score >= 5) confettis();
+  if (Object.keys(chg).length) sauverAcad(chg); else rendre();
+}
+
+function pageLexique() {
+  return `${retourFormation()}<h1 class="titre-page">📖 Lexique</h1><p class="sous-titre">Les ${LEXIQUE.length} mots de la bourse à connaître, expliqués simplement.</p>
+    <input id="recherche-lexique" class="champ" placeholder="Chercher un mot (PER, ETF, dividende…)" autocomplete="off" value="${esc(F.lexique)}">
+    <div id="recherche-lexique-res">${resultatsLexique(F.lexique)}</div>`;
+}
+function resultatsLexique(t) {
+  const s = (t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const norm = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const liste = LEXIQUE.filter(([m, d]) => !s || norm(m).includes(s) || norm(d).includes(s));
+  if (!liste.length) return `<div class="carte vide petit">Aucun mot trouvé.</div>`;
+  let lettre = "";
+  return `<div class="carte lexique">${liste.map(([m, d]) => {
+    const l = norm(m)[0].toUpperCase(), titre = l !== lettre && !s ? `<div class="lexique-lettre">${l}</div>` : "";
+    lettre = l;
+    return `${titre}<div class="lexique-mot"><b>${esc(m)}</b><div class="gris">${esc(d)}</div></div>`;
+  }).join("")}</div>`;
+}
+
+// actions de la Formation (appelées par la délégation de clics)
+function actionFormation(a, v) {
+  const A = acad();
+  if (a === "f-lu") {
+    const [id, i] = v.split("/"), m = moduleDe(id), k = Number(i);
+    const suivant = k < m.lecons.length - 1 ? `#formation/l/${id}/${k + 1}` : null;
+    if (!leconLue(A, m, k)) sauverAcad({ l: { [`${id}_${k}`]: 1 } });
+    if (suivant) location.hash = suivant; else demarrerQuiz(id);
+  } else if (a === "f-quiz") demarrerQuiz(v);
+  else if (a === "f-defi") demarrerDefi();
+  else if (a === "f-rep" && F.s && F.s.rep == null) {
+    F.s.rep = Number(v);
+    const ok = F.s.qs[F.s.i].choix[F.s.rep].ok;
+    if (ok) F.s.score++;
+    haptique(ok ? "leger" : "fort");
+    rendre();
+  } else if (a === "f-suiv" && F.s) {
+    if (F.s.i < F.s.qs.length - 1) { F.s.i++; F.s.rep = null; rendre(); }
+    else finirSession(F.s);
+    $("#contenu").scrollTop = 0;
+  } else if (a === "f-x-rep" && F.x && F.x.rep == null) {
+    const x = F.x; x.rep = Number(v); x.total++;
+    const ok = x.q.choix[x.rep].ok;
+    haptique(ok ? "leger" : "fort");
+    if (ok) {
+      x.score++; x.combo++;
+      const gain = 5 + (x.combo % 5 === 0 ? 5 : 0);
+      sauverAcad({ exXp: (A.exXp || 0) + gain, ex: { [x.type]: (A.ex?.[x.type] || 0) + 1 } });
+      if (x.combo % 5 === 0) toast(`🔥 Combo ×${x.combo} · +5 XP bonus`, 1800);
+    } else { x.combo = 0; rendre(); }
+  } else if (a === "f-x-suiv" && F.x) {
+    F.x.q = nouvelleQuestionExo(F.x.type); F.x.rep = null; rendre();
+  } else if (a === "f-vf-go") lancerVraiFaux();
+  else if (a === "f-vf" && F.vf?.etat === "jeu") {
+    const vf = F.vf, [t, vrai, e] = vf.liste[vf.i % vf.liste.length], ok = (v === "1") === vrai;
+    if (ok) vf.score++; else { vf.faux++; vf.erreurs.push([t, vrai, e]); }
+    haptique(ok ? "leger" : "fort");
+    vf.dernier = { ok, t, e: (vrai ? "C'était VRAI. " : "C'était FAUX. ") + e };
+    vf.i++;
+    if (vf.i >= vf.liste.length) { vf.liste = [...vf.liste, ...melange(VRAI_FAUX)]; }
+    if (Date.now() >= vf.fin) finirVraiFaux(); else rendre();
+  }
 }
