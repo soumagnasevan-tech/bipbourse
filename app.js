@@ -24,7 +24,7 @@ const firebaseConfig = {
 const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlCSUHzYR1o7ThXpxqbeU2uEFVmhi6Us";
 const EMAIL_AUTORISE = "soumagnasevan@gmail.com";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 12;
+const VERSION_APPLI = 13;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -628,6 +628,22 @@ function bollingerSerie(cl, n = 20, k = 2) {
   }
   return { m, h, b };
 }
+
+// ---------------------------------------------------------------- mise à jour automatique
+// L'iPhone garde l'ancienne version en mémoire quelques minutes. On regarde s'il y a plus récent
+// à chaque ouverture de l'appli, et on recharge tout seul si c'est le cas.
+async function verifierMiseAJour() {
+  try {
+    const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+    const { version } = await r.json();
+    if (version > VERSION_APPLI && sessionStorage.getItem("maj-tentee") !== String(version)) {
+      sessionStorage.setItem("maj-tentee", String(version));
+      location.replace(location.pathname + "?v=" + version + location.hash);
+    }
+  } catch {}
+}
+verifierMiseAJour();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") verifierMiseAJour(); });
 
 // ---------------------------------------------------------------- hauteur des barres (iPhone : Dynamic Island, barre d'accueil)
 (function mesurerBarres() {
