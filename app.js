@@ -86,7 +86,9 @@ function fraisOrdre(montant, mode) {
 function toast(texte, ms = 3500) {
   const t = $("#toast");
   t.innerHTML = texte;
-  t.classList.remove("cache");
+  t.classList.remove("cache", "toast-anim");
+  void t.offsetWidth; // relance l'animation d'entrée
+  t.classList.add("toast-anim");
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.add("cache"), ms);
 }
@@ -218,7 +220,16 @@ function rendre() {
   // garder ce que l'utilisateur est en train de taper
   const actif = document.activeElement;
   const garde = actif && actif.id && actif.tagName === "INPUT" ? { id: actif.id, v: actif.value, pos: actif.selectionStart } : null;
-  $("#contenu").innerHTML = fn(arg);
+  const nouvellePage = page + "/" + arg !== dernierePage;
+  dernierePage = page + "/" + arg;
+  const contenu = $("#contenu");
+  contenu.innerHTML = fn(arg);
+  if (nouvellePage) {
+    contenu.classList.remove("entree");
+    void contenu.offsetWidth;
+    contenu.classList.add("entree");
+    compterChiffres(contenu);
+  }
   if (garde) {
     const el = document.getElementById(garde.id);
     if (el) { el.value = garde.v; el.focus(); try { el.setSelectionRange(garde.pos, garde.pos); } catch {} }
@@ -227,12 +238,14 @@ function rendre() {
   apresRendu.length = 0;
 }
 const apresRendu = [];
+let dernierePage = null;
 
 // ---------------------------------------------------------------- actions (délégation de clics)
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-action]");
   if (!el) return;
   const a = el.dataset.action, v = el.dataset.v;
+  haptique(["confirmer-achat", "confirmer-vente"].includes(a) ? "fort" : "leger");
   try {
     if (a === "ouvrir") location.hash = v;
     else if (a === "filtre-alertes") { etatUI.filtre = v; rendre(); }
@@ -553,6 +566,83 @@ function bollingerSerie(cl, n = 20, k = 2) {
   }
   return { m, h, b };
 }
+
+// ---------------------------------------------------------------- animations et retours au toucher
+// Vibration légère. Android : navigator.vibrate. iPhone (iOS 18+) : Safari fait vibrer quand on touche un interrupteur.
+const haptique = (() => {
+  let label = null;
+  return (force = "leger") => {
+    try {
+      if (navigator.vibrate) { navigator.vibrate(force === "fort" ? [12, 40, 18] : 10); return; }
+      if (!label) {
+        label = document.createElement("label");
+        label.style.cssText = "position:fixed;left:-99px;top:0;width:1px;height:1px;overflow:hidden;opacity:0";
+        label.setAttribute("aria-hidden", "true");
+        const i = document.createElement("input");
+        i.type = "checkbox"; i.setAttribute("switch", ""); i.tabIndex = -1;
+        label.appendChild(i);
+        document.body.appendChild(label);
+      }
+      label.click();
+      if (force === "fort") setTimeout(() => label.click(), 90);
+    } catch {}
+  };
+})();
+// Les gros chiffres « comptent » jusqu'à leur valeur quand on arrive sur une page
+function compterChiffres(racine) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  racine.querySelectorAll(".tuile-val, .gros-chiffre, .niveau-carte .chiffre").forEach((el) => {
+    const n = el.firstChild;
+    if (!n || n.nodeType !== 3) return;
+    const texte = n.textContent, m = texte.match(/^([+−-]?)([\d\s\u202f]+(?:,\d+)?)/);
+    if (!m) return;
+    const fin = Number(m[2].replace(/[\s\u202f]/g, "").replace(",", "."));
+    if (!(fin > 0)) return;
+    const dec = (m[2].split(",")[1] || "").length, reste = texte.slice(m[0].length), debut = performance.now(), duree = 700;
+    const pas = (t) => {
+      const k = Math.min(1, (t - debut) / duree), e = 1 - Math.pow(1 - k, 3);
+      if (!n.isConnected) return;
+      n.textContent = m[1] + nb(fin * e, dec) + reste;
+      if (k < 1) requestAnimationFrame(pas); else n.textContent = texte;
+    };
+    requestAnimationFrame(pas);
+  });
+}
+// Tirer vers le bas pour rafraîchir (sur l'iPhone)
+(function tirerPourRafraichir() {
+  const zone = $("#contenu"), ind = $("#tirer"), SEUIL = 70;
+  let y0 = null, dy = 0;
+  zone.addEventListener("touchstart", (e) => {
+    if (zone.scrollTop > 0 || e.touches.length > 1) { y0 = null; return; }
+    y0 = e.touches[0].clientY; dy = 0;
+    ind.style.top = (document.querySelector(".entete").getBoundingClientRect().bottom) + "px";
+  }, { passive: true });
+  zone.addEventListener("touchmove", (e) => {
+    if (y0 == null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    if (dy <= 0) return;
+    const d = Math.min(dy * 0.5, SEUIL + 20);
+    ind.classList.add("visible");
+    ind.classList.toggle("pret", dy * 0.5 >= SEUIL);
+    ind.style.transform = `translate(-50%, ${d}px)`;
+    ind.firstElementChild.style.transform = `rotate(${dy * 1.5}deg)`;
+    if (dy * 0.5 >= SEUIL && !ind.dataset.vibre) { haptique(); ind.dataset.vibre = "1"; }
+  }, { passive: true });
+  zone.addEventListener("touchend", () => {
+    if (y0 == null) return;
+    const ok = dy * 0.5 >= SEUIL;
+    y0 = null; delete ind.dataset.vibre;
+    if (!ok) { ind.classList.remove("visible", "pret"); ind.style.transform = ""; ind.firstElementChild.style.transform = ""; return; }
+    ind.classList.add("tourne");
+    ind.style.transform = `translate(-50%, ${SEUIL}px)`;
+    setTimeout(() => {
+      dejaAnimees.clear(); jaugeAnimee = false; dernierePage = null;
+      etatBourse(); rendre();
+      ind.classList.remove("visible", "pret", "tourne"); ind.style.transform = ""; ind.firstElementChild.style.transform = "";
+      toast(`✅ À jour · analyse ${ilYa(D.etat?.derniere)}`, 2200);
+    }, 700);
+  });
+})();
 
 // ---------------------------------------------------------------- mini-graphique des cartes d'alerte
 const dejaAnimees = new Set();
