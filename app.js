@@ -24,7 +24,7 @@ const firebaseConfig = {
 const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlCSUHzYR1o7ThXpxqbeU2uEFVmhi6Us";
 const EMAIL_AUTORISE = "soumagnasevan@gmail.com";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 11;
+const VERSION_APPLI = 12;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -137,6 +137,7 @@ function demarrerDonnees() {
     D.moi = s.data() || {};
     (D.moi.favoris || []).forEach((f) => suivreCours(f.s));
     majSerieVisites();
+    if (D.moi.theme && D.moi.theme !== themeActuel()) appliquerTheme(D.moi.theme, true);
     rafraichir();
   });
   ecoute(doc(db, "entrainement", "moi"), (s) => {
@@ -198,6 +199,7 @@ onAuthStateChanged(auth, async (u) => {
   }
   D.utilisateur = u;
   montrerEcran("appli");
+  appliquerTheme(themeActuel(), true);
   etatBourse();
   setInterval(etatBourse, 60000);
   demarrerDonnees();
@@ -252,6 +254,7 @@ document.addEventListener("click", async (e) => {
     else if (a === "filtre-alertes") { etatUI.filtre = v; rendre(); }
     else if (a === "explique") { etatUI.explique.has(v) ? etatUI.explique.delete(v) : etatUI.explique.add(v); rendre(); }
     else if (a === "explique-plus") fenetreExplication(v);
+    else if (a === "theme") { appliquerTheme(v); rendre(); toast(`🎨 Thème « ${esc(THEMES.find((t) => t[0] === v)?.[1] || v)} »`, 1800); }
     else if (a === "fermer-bandeau") { sessionStorage.setItem("bandeau-ferme", "1"); rendre(); }
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
@@ -272,6 +275,11 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("change", async (e) => {
   const el = e.target;
+  if (el.dataset.decor) {
+    localStorage.setItem("bipbourse-decor", el.checked ? "oui" : "non");
+    dessinerDecor();
+    return;
+  }
   if (el.dataset.notif) {
     await sauverMoi({ notif: { ...NOTIF_DEFAUT, ...(D.moi.notif || {}), [el.dataset.notif]: el.checked } });
     toast("✅ Enregistré");
@@ -712,6 +720,51 @@ function compterChiffres(racine) {
   });
 })();
 
+// ---------------------------------------------------------------- thèmes de couleurs et d'animations
+const THEMES = [
+  ["lime", "Lime", "#6fe03f", "⚡"], ["bleu", "Bleu", "#3fa9ff", "🌊"], ["rouge", "Rouge", "#ff4d6d", "🔥"],
+  ["jaune", "Jaune", "#ffd23f", "☀️"], ["orange", "Orange", "#ff8a3d", "🍊"], ["violet", "Violet", "#a77bff", "🔮"],
+  ["neon", "Néon", "#22f0e0", "🌃"], ["neige", "Neige", "#9fdcff", "❄️"], ["noel", "Noël", "#ff3b4e", "🎄"],
+];
+function themeActuel() { return localStorage.getItem("bipbourse-theme") || "lime"; }
+function animationsTheme() { return localStorage.getItem("bipbourse-decor") !== "non"; }
+function appliquerTheme(nom, depuisServeur = false) {
+  if (!THEMES.some((t) => t[0] === nom)) nom = "lime";
+  const avant = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = nom;
+  localStorage.setItem("bipbourse-theme", nom);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue("--barre").trim() || "#070708";
+  if (avant !== nom || !document.getElementById("decor")) dessinerDecor();
+  if (!depuisServeur && D.utilisateur && D.moi.theme !== nom) sauverMoi({ theme: nom }).catch(() => {});
+}
+function dessinerDecor() {
+  document.getElementById("decor")?.remove();
+  const nom = themeActuel();
+  if (!animationsTheme() || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const d = document.createElement("div");
+  d.id = "decor";
+  d.setAttribute("aria-hidden", "true");
+  let h = "";
+  const r = (a, b) => a + Math.random() * (b - a);
+  if (nom === "neige" || nom === "noel") {
+    const n = nom === "neige" ? 40 : 24;
+    for (let i = 0; i < n; i++) h += `<span class="flocon" style="left:${r(0, 100)}%;font-size:${r(8, 18)}px;animation-duration:${r(8, 18)}s;animation-delay:-${r(0, 18)}s;--vent:${r(-40, 60)}px;opacity:${r(.35, .9)}">${Math.random() < .5 ? "❄" : "•"}</span>`;
+  }
+  if (nom === "noel") h += `<div class="guirlande">${"<i></i>".repeat(Math.round(innerWidth / 34))}</div>`;
+  if (nom === "neon") for (let i = 0; i < 6; i++) h += `<span class="bulle-neon" style="left:${r(0, 90)}%;width:${r(120, 220)}px;height:${r(120, 220)}px;background:${i % 2 ? "#ff3df2" : "#22f0e0"};animation-duration:${r(18, 30)}s;animation-delay:-${r(0, 30)}s"></span>`;
+  if (nom === "violet" || nom === "bleu") for (let i = 0; i < 30; i++) h += `<span class="etoile" style="left:${r(0, 100)}%;top:${r(0, 100)}%;animation-delay:-${r(0, 3)}s;animation-duration:${r(2, 5)}s"></span>`;
+  if (!h) return;
+  d.innerHTML = h;
+  document.body.appendChild(d);
+}
+function carteThemes() {
+  const t = themeActuel();
+  return `<div class="carte"><h3>🎨 Thème</h3><p class="texte-aide" style="margin-top:0">Change les couleurs et les animations de l'appli. Les hausses restent en vert et les baisses en rouge, quel que soit le thème.</p>
+    <div class="themes">${THEMES.map(([k, nom, coul, ico]) => `<button class="theme-choix ${t === k ? "actif" : ""}" data-action="theme" data-v="${k}"><div class="theme-pastille" style="background:radial-gradient(circle at 35% 30%, ${coul}, ${coul}55 70%);box-shadow:0 0 12px ${coul}88">${ico}</div><div class="theme-nom">${nom}</div></button>`).join("")}</div>
+    <label class="interrupteur" style="margin-top:8px"><span>✨ Animations du thème (neige, guirlande, étoiles…)</span><input type="checkbox" data-decor="1" ${animationsTheme() ? "checked" : ""}></label></div>`;
+}
+
 // ---------------------------------------------------------------- mini-graphique des cartes d'alerte
 const dejaAnimees = new Set();
 function miniGraph(a) {
@@ -735,7 +788,7 @@ function miniGraph(a) {
   const uid = "mg" + Math.random().toString(36).slice(2, 8);
   return `<div class="mini-graph ${anime ? "anime" : ""}" title="Les 20 derniers jours">
     <svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
-      <defs><linearGradient id="${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fe03f" stop-opacity=".28"/><stop offset="1" stop-color="#6fe03f" stop-opacity="0"/></linearGradient></defs>
+      <defs><linearGradient id="${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--lime)" stop-opacity=".28"/><stop offset="1" style="stop-color:var(--lime)" stop-opacity="0"/></linearGradient></defs>
       <path d="M${pHaut.join("L")}L${[...pBas].reverse().join("L")}Z" fill="#fff" fill-opacity=".04"/>
       <path class="mg-zone" d="M${pBas.join("L")}L${X(N - 1)},${H}L${X(0)},${H}Z" fill="url(#${uid})"/>
       <path class="mg-bas" d="M${pBas.join("L")}" pathLength="100"/>
@@ -759,7 +812,7 @@ function dessinerGraph(el, etiquettes, valeurs, o = {}) {
   const Y = (v) => ph + (1 - (v - min) / (max - min)) * (H - ph - pb);
   const chemin = (arr) => arr.map((v, i) => v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).filter(Boolean).map((p, i) => (i ? "L" : "M") + p).join("");
   const dec = o.dec ?? 2;
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fe03f" stop-opacity=".35"/><stop offset="1" stop-color="#6fe03f" stop-opacity="0"/></linearGradient></defs>`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--lime)" stop-opacity=".35"/><stop offset="1" style="stop-color:var(--lime)" stop-opacity="0"/></linearGradient></defs>`;
   for (let k = 0; k <= 4; k++) {
     const v = min + (max - min) * k / 4, y = Y(v);
     s += `<line x1="${pg}" x2="${W - pd}" y1="${y}" y2="${y}" stroke="#222" stroke-width="1"/><text x="${W - pd + 6}" y="${y + 4}" fill="#9c9ca5" font-size="11" font-family="Menlo,monospace">${nb(v, dec)}</text>`;
@@ -773,8 +826,8 @@ function dessinerGraph(el, etiquettes, valeurs, o = {}) {
   if (o.reference != null) s += `<line x1="${pg}" x2="${W - pd}" y1="${Y(o.reference)}" y2="${Y(o.reference)}" stroke="#9c9ca5" stroke-dasharray="4 4"/>`;
   if (o.moyenne) s += `<path d="${chemin(o.moyenne)}" fill="none" stroke="#fff" stroke-width="1.4" stroke-dasharray="5 4"/>`;
   const ligne = chemin(valeurs);
-  s += `<path d="${ligne}L${X(n - 1)},${H - pb}L${X(0)},${H - pb}Z" fill="url(#gl)"/><path d="${ligne}" fill="none" stroke="#6fe03f" stroke-width="2.2" stroke-linejoin="round"/>`;
-  s += `<circle cx="${X(n - 1)}" cy="${Y(valeurs[n - 1])}" r="4.5" fill="#6fe03f" stroke="#fff" stroke-width="1.5"/>`;
+  s += `<path d="${ligne}L${X(n - 1)},${H - pb}L${X(0)},${H - pb}Z" fill="url(#gl)"/><path d="${ligne}" fill="none" style="stroke:var(--lime)" stroke-width="2.2" stroke-linejoin="round"/>`;
+  s += `<circle cx="${X(n - 1)}" cy="${Y(valeurs[n - 1])}" r="4.5" style="fill:var(--lime)" stroke="#fff" stroke-width="1.5"/>`;
   [0, Math.floor(n / 2), n - 1].forEach((i) => { s += `<text x="${Math.min(Math.max(X(i), 20), W - pd - 20)}" y="${H - 5}" fill="#9c9ca5" font-size="11" text-anchor="middle">${esc(etiquettes[i] || "")}</text>`; });
   s += `<line id="curseur" x1="0" x2="0" y1="${ph}" y2="${H - pb}" stroke="#fff" stroke-opacity=".4" visibility="hidden"/></svg><div class="bulle cache"></div>`;
   el.innerHTML = s;
@@ -915,7 +968,8 @@ function confettis() {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const zone = document.createElement("div");
   zone.className = "confettis";
-  const couleurs = ["#6fe03f", "#8bea63", "#ffb547", "#ffffff", "#ff4d5e"];
+  const acc = getComputedStyle(document.documentElement).getPropertyValue("--lime").trim() || "#6fe03f";
+  const couleurs = [acc, acc, "#ffb547", "#ffffff", "#ff4d5e"];
   for (let i = 0; i < 70; i++) {
     const c = document.createElement("i");
     c.style.left = Math.random() * 100 + "%";
@@ -1069,6 +1123,7 @@ PAGES.reglages = () => {
   else if (perm === "absent") etatNotif = `<p class="gris">Ce navigateur ne sait pas recevoir de notifications.</p>`;
   else etatNotif = `<button class="btn btn-lime" data-action="notifs">🔔 Activer les notifications</button>`;
   return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)} · version ${VERSION_APPLI} · ${installee() ? "appli installée (plein écran)" : "ouverte dans le navigateur"}</p>
+    ${carteThemes()}
     <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
       <div class="separateur"></div>
       ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Brief du matin (vers 9 h 05)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
