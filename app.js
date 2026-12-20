@@ -13,7 +13,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
 import { PARCOURS, GRADES, LEXIQUE, CITATIONS, VRAI_FAUX } from "./formation-contenu.js?v=15";
 
-import { RESUMES } from "./resumes.js?v=15";
+import { RESUMES } from "./resumes.js?v=16";
 
 // ---------------------------------------------------------------- configuration
 const firebaseConfig = {
@@ -32,7 +32,7 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 15;
+const VERSION_APPLI = 16;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
