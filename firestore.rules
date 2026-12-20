@@ -2,14 +2,14 @@ rules_version = '2';
 
 // Règles de sécurité de BipBourse.
 // Seuls les comptes Google listés ci-dessous peuvent entrer. Chacun a son propre espace :
-//   soumagnasevan@gmail.com → « moi »   ·   EMAIL_PAPA → « papa »
+//   soumagnasevan@gmail.com → « moi »   ·   marlene.soumagnas@gmail.com → « papa »
 // Le robot (sur GitHub) écrit avec sa clé secrète : il n'est pas concerné par ces règles.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function profil() {
       return request.auth.token.email == "soumagnasevan@gmail.com" ? "moi"
-           : request.auth.token.email == "EMAIL_PAPA" ? "papa"
+           : request.auth.token.email == "marlene.soumagnas@gmail.com" ? "papa"
            : "";
     }
     function autorise() {

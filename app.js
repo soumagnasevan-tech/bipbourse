@@ -25,11 +25,11 @@ const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlC
 // Comptes autorisés : chaque adresse a son propre espace (suivies, Entraînement, réglages, notifications).
 const PROFILS = {
   "soumagnasevan@gmail.com": "moi",
-  "EMAIL_PAPA": "papa",
+  "marlene.soumagnas@gmail.com": "papa",
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 13;
+const VERSION_APPLI = 14;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
