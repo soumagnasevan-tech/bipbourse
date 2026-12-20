@@ -22,9 +22,14 @@ const firebaseConfig = {
   appId: "1:91290447837:web:051b9dff7261d549d21034",
 };
 const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlCSUHzYR1o7ThXpxqbeU2uEFVmhi6Us";
-const EMAIL_AUTORISE = "soumagnasevan@gmail.com";
+// Comptes autorisés : chaque adresse a son propre espace (suivies, Entraînement, réglages, notifications).
+const PROFILS = {
+  "soumagnasevan@gmail.com": "moi",
+  "marlene.soumagnas@gmail.com": "papa",
+};
+let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 13;
+const VERSION_APPLI = 14;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -133,14 +138,14 @@ function reglages() {
 function demarrerDonnees() {
   const ecoute = (ref, fn) => abonnements.push(onSnapshot(ref, fn, (e) => console.warn(e)));
   ecoute(doc(db, "meta", "univers"), (s) => { D.univers = s.data()?.liste || []; rafraichir(); });
-  ecoute(doc(db, "utilisateur", "moi"), (s) => {
+  ecoute(doc(db, "utilisateur", PID), (s) => {
     D.moi = s.data() || {};
     (D.moi.favoris || []).forEach((f) => suivreCours(f.s));
     majSerieVisites();
     if (D.moi.theme && D.moi.theme !== themeActuel()) appliquerTheme(D.moi.theme, true);
     rafraichir();
   });
-  ecoute(doc(db, "entrainement", "moi"), (s) => {
+  ecoute(doc(db, "entrainement", PID), (s) => {
     D.entrMoi = s.exists() ? s.data() : null;
     (D.entrMoi?.positions || []).forEach((p) => suivreCours(p.sym));
     rafraichir();
@@ -160,12 +165,12 @@ function demarrerDonnees() {
   });
 }
 async function sauverMoi(changements) {
-  await setDoc(doc(db, "utilisateur", "moi"), changements, { merge: true });
+  await setDoc(doc(db, "utilisateur", PID), changements, { merge: true });
 }
 
 // ---------------------------------------------------------------- connexion Google
 const fournisseur = new GoogleAuthProvider();
-fournisseur.setCustomParameters({ prompt: "select_account", login_hint: EMAIL_AUTORISE });
+fournisseur.setCustomParameters({ prompt: "select_account" });
 
 $("#btn-google").addEventListener("click", async () => {
   $("#connexion-erreur").classList.add("cache");
@@ -191,12 +196,14 @@ function montrerEcran(id) {
 
 onAuthStateChanged(auth, async (u) => {
   if (!u) { D.utilisateur = null; montrerEcran("connexion"); return; }
-  if ((u.email || "").toLowerCase() !== EMAIL_AUTORISE || !u.emailVerified) {
+  const profil = PROFILS[(u.email || "").toLowerCase()];
+  if (!profil || !u.emailVerified) {
     await signOut(auth);
     montrerEcran("connexion");
-    montrerErreurConnexion(`Accès refusé pour ${u.email}. Seul le compte autorisé peut entrer.`);
+    montrerErreurConnexion(`Accès refusé pour ${u.email}. Seuls les comptes autorisés peuvent entrer.`);
     return;
   }
+  PID = profil;
   D.utilisateur = u;
   montrerEcran("appli");
   appliquerTheme(themeActuel(), true);
@@ -440,7 +447,7 @@ function carteAlerte(a) {
       ${miniGraph(a)}
       ${a.attention ? `<p class="rouge" style="margin:8px 0"><b>Grosse chute aujourd'hui.</b> C'est souvent une mauvaise nouvelle : vérifie l'actualité avant d'acheter.</p>` : ""}
       <div class="separateur"></div>
-      <div class="ligne"><span class="gris">Combien</span><span class="chiffre">${nb(a.mise, 0)} € · ${nb(a.qte, 3)} action${a.qte >= 2 ? "s" : ""}</span></div>
+      <div class="ligne"><span class="gris">Combien</span><span class="chiffre">${nb(reglages().mise, 0)} € · ${nb(reglages().mise / a.prix, 3)} action${reglages().mise / a.prix >= 2 ? "s" : ""}</span></div>
       <div class="ligne"><span class="gris">Vendre quand le prix remonte à</span><span class="chiffre lime">${nb(a.sma)} ${d}</span></div>
       <div class="ligne"><span class="gris">Stop-loss (−8 %)</span><span class="chiffre rouge">${nb(a.stop)} ${d}</span></div>
       <div class="ligne"><span class="gris">Stop suiveur</span><span class="chiffre">−15 % depuis le plus haut</span></div>
@@ -1078,7 +1085,7 @@ async function confirmerAchat() {
   if (m + f > moi.cash + 1e-9) { toast(`Pas assez d'argent fictif : il te reste ${nb(moi.cash)} €.`); return; }
   moi.cash -= m + f;
   moi.positions.push({ id: Date.now().toString(36), sym, nom, qte: m / prix, prix_achat: prix, date: aujourdhui(), frais_achat: f, pourquoi: ($("#achat-pourquoi").value || "").trim() });
-  await setDoc(doc(db, "entrainement", "moi"), moi);
+  await setDoc(doc(db, "entrainement", PID), moi);
   fermerFenetre();
   toast(`✅ Achat fictif : ${esc(nom)} pour ${nb(m)} €`);
 }
@@ -1106,7 +1113,7 @@ async function confirmerVente(id, part) {
   moi.historique = [...(moi.historique || []), { ...p, qte, frais_achat: fa, prix_vente: prix, date_vente: aujourdhui(), frais_vente: f, raison: part < 1 ? "Vente de la moitié" : "Vendu à la main", gain: net - (qte * p.prix_achat + fa) }].slice(-300);
   if (part >= 1) moi.positions.splice(i, 1);
   else { p.qte -= qte; p.frais_achat = (p.frais_achat || 0) - fa; }
-  await setDoc(doc(db, "entrainement", "moi"), moi);
+  await setDoc(doc(db, "entrainement", PID), moi);
   fermerFenetre();
   toast(`✅ Vendu : ${signe(net - (qte * p.prix_achat + fa))}`);
 }
@@ -1116,7 +1123,7 @@ function fenetreReinit() {
     <div class="btn-groupe"><button class="btn" data-fermer>Annuler</button><button class="btn btn-rouge" data-action="confirmer-reinit">Tout effacer</button></div>`);
 }
 async function reinitialiser() {
-  await setDoc(doc(db, "entrainement", "moi"), nouveauPortefeuille());
+  await setDoc(doc(db, "entrainement", PID), nouveauPortefeuille());
   fermerFenetre();
   toast("✅ C'est reparti à zéro");
 }
@@ -1168,7 +1175,7 @@ async function activerNotifications() {
   const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
   await setDoc(doc(db, "appareils", id), {
-    token, cree: serverTimestamp(),
+    token, cree: serverTimestamp(), profil: PID,
     appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
   });
   localStorage.setItem("bip-appareil", id);
