@@ -3,7 +3,7 @@
   "short_name": "BipBourse",
   "description": "Les alertes de ton robot d'analyse boursière. Analyse seulement, aucun achat réel.",
   "lang": "fr",
-  "start_url": "./#alertes",
+  "start_url": "./#accueil",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

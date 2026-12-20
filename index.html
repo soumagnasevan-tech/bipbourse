@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icones/icone-192.png">
   <link rel="apple-touch-icon" href="icones/icone-180.png">
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <!-- Écran de chargement -->
@@ -48,18 +48,20 @@
       </div>
       <div class="entete-droite">
         <span class="badge-analyse">● ANALYSE SEULEMENT · AUCUN ACHAT</span>
+        <a href="#reglages" class="btn-reglages" aria-label="Réglages">⚙️</a>
       </div>
     </header>
 
     <nav class="menu" id="menu">
       <div class="menu-titre">PRINCIPAL</div>
+      <a href="#accueil" data-page="accueil"><span class="ico">🏠</span><span>Accueil</span></a>
       <a href="#alertes" data-page="alertes"><span class="ico">🔔</span><span>Alertes</span></a>
       <a href="#marche" data-page="marche"><span class="ico">📈</span><span>Marché</span></a>
       <div class="menu-titre">MES ACTIONS</div>
       <a href="#suivies" data-page="suivies"><span class="ico">⭐</span><span>Suivies</span></a>
       <a href="#entrainement" data-page="entrainement"><span class="ico">🥊</span><span>Entraînement</span></a>
       <div class="menu-titre">AUTRE</div>
-      <a href="#reglages" data-page="reglages"><span class="ico">⚙️</span><span>Réglages</span></a>
+      <a href="#reglages" data-page="reglages" class="menu-reglages"><span class="ico">⚙️</span><span>Réglages</span></a>
     </nav>
 
     <main id="contenu" class="contenu"></main>
@@ -68,6 +70,6 @@
   <div id="toast" class="toast cache"></div>
   <div id="fenetre" class="fenetre-fond cache"><div class="fenetre" id="fenetre-boite"></div></div>
 
-  <script type="module" src="app.js?v=2"></script>
+  <script type="module" src="app.js?v=3"></script>
 </body>
 </html>

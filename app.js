@@ -204,7 +204,7 @@ onAuthStateChanged(auth, async (u) => {
 // ---------------------------------------------------------------- navigation
 window.addEventListener("hashchange", () => { $("#contenu").scrollTop = 0; rendre(); });
 function routeActuelle() {
-  const h = location.hash.replace(/^#/, "") || "alertes";
+  const h = location.hash.replace(/^#/, "") || "accueil";
   const [page, ...reste] = h.split("/");
   return { page, arg: decodeURIComponent(reste.join("/")) };
 }
@@ -212,7 +212,7 @@ const PAGES = {};
 function rendre() {
   if (!D.utilisateur) return;
   const { page, arg } = routeActuelle();
-  const fn = PAGES[page] || PAGES.alertes;
+  const fn = PAGES[page] || PAGES.accueil;
   document.querySelectorAll("#menu a").forEach((a) => a.classList.toggle("actif", a.dataset.page === (page === "fiche" ? "" : page)));
   // garder ce que l'utilisateur est en train de taper
   const actif = document.activeElement;
@@ -297,6 +297,89 @@ function resultatsRecherche(texte, action) {
     return `<div class="liste-ligne"><div data-action="ouvrir" data-v="#fiche/${esc(x.s)}"><div class="nom">${esc(x.n)}</div><div class="petit gris">${esc(x.s)} · ${esc(x.g || "")}</div></div>${bouton}</div>`;
   }).join("");
 }
+
+// ================================================================ PAGE : Accueil « cockpit »
+let jaugeAnimee = false;
+function humeurMarche(m) {
+  const tot = (m?.nb_hausse || 0) + (m?.nb_baisse || 0);
+  if (!tot) return null;
+  const ph = Math.round(m.nb_hausse / tot * 100);
+  const t = ph >= 65 ? ["😄", "Très bonne humeur"] : ph >= 50 ? ["🙂", "Plutôt en hausse"] : ph >= 35 ? ["😕", "Plutôt en baisse"] : ["😟", "Journée difficile"];
+  return { ph, emoji: t[0], texte: t[1] };
+}
+function jauge(ph) {
+  // demi-cercle de 0 (tout baisse) à 100 (tout monte)
+  const R = 80, cx = 100, cy = 96;
+  const pt = (v) => { const a = Math.PI * (1 - v / 100); return [cx + R * Math.cos(a), cy - R * Math.sin(a)]; };
+  const [x0, y0] = pt(0), [x1, y1] = pt(100);
+  const graduations = [0, 25, 50, 75, 100].map((v) => { const a = Math.PI * (1 - v / 100); return `<line x1="${cx + 66 * Math.cos(a)}" y1="${cy - 66 * Math.sin(a)}" x2="${cx + 60 * Math.cos(a)}" y2="${cy - 60 * Math.sin(a)}" stroke="#555" stroke-width="2"/>`; }).join("");
+  const angle = -90 + ph * 1.8;
+  const anime = !jaugeAnimee; jaugeAnimee = true;
+  return `<svg class="jauge ${anime ? "anime" : ""}" viewBox="0 0 200 112" aria-label="Humeur du marché : ${ph} sur 100">
+    <defs><linearGradient id="jg" x1="0" x2="1"><stop offset="0" stop-color="#ff4d5e"/><stop offset=".5" stop-color="#ffb547"/><stop offset="1" stop-color="#6fe03f"/></linearGradient></defs>
+    <path d="M${x0},${y0} A${R},${R} 0 0 1 ${x1},${y1}" fill="none" stroke="#222" stroke-width="16" stroke-linecap="round"/>
+    <path class="jauge-arc" d="M${x0},${y0} A${R},${R} 0 0 1 ${x1},${y1}" fill="none" stroke="url(#jg)" stroke-width="16" stroke-linecap="round" pathLength="100"/>
+    ${graduations}
+    <g class="jauge-aiguille" style="--angle:${angle}deg"><line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - 70}" stroke="#fff" stroke-width="3" stroke-linecap="round"/></g>
+    <circle cx="${cx}" cy="${cy}" r="7" fill="#fff"/><circle cx="${cx}" cy="${cy}" r="3" fill="#0b0b0c"/>
+  </svg>`;
+}
+function phraseDuJour(m, nbAchat, nbMouv) {
+  const bouts = [];
+  if (m?.cac?.var != null) bouts.push(`Le CAC 40 ${m.cac.var > 0.05 ? "monte" : m.cac.var < -0.05 ? "baisse" : "est stable"}${Math.abs(m.cac.var) > 0.05 ? " de " + nb(Math.abs(m.cac.var), 1) + " %" : ""}`);
+  const h = humeurMarche(m);
+  if (h) bouts.push(`${m.nb_hausse} actions sur ${m.nb_hausse + m.nb_baisse} sont en hausse`);
+  bouts.push(nbAchat ? `le robot a repéré ${nbAchat} achat${nbAchat > 1 ? "s" : ""} possible${nbAchat > 1 ? "s" : ""}` : "aucun signal d'achat pour l'instant");
+  let t = bouts.join(", ") + ".";
+  if (nbMouv) t += ` ${nbMouv} gros mouvement${nbMouv > 1 ? "s" : ""} à surveiller.`;
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+PAGES.accueil = () => {
+  const m = D.marche;
+  const auj = aujourdhui();
+  const duJour = D.alertes.filter((a) => a.date === auj);
+  const achats = duJour.filter((a) => a.type === "achat"), mouv = duJour.filter((a) => a.type === "mouvement");
+  const h = humeurMarche(m);
+  const heureP = Number(new Date().toLocaleString("fr-FR", { hour: "numeric", hour12: false, timeZone: "Europe/Paris" }));
+  const prenom = (D.utilisateur?.displayName || "").split(" ")[0];
+  const salut = (heureP < 18 ? "Bonjour" : "Bonsoir") + (prenom ? " " + esc(prenom) : "");
+  let html = `<div class="cockpit-entete"><div><div class="etiquette">${esc(dateFr(auj))}</div><h1 class="titre-page">${salut} 👋</h1></div></div>`;
+
+  // jauge + phrase du jour
+  html += `<div class="carte cockpit-humeur">
+    <div class="cockpit-jauge">${h ? jauge(h.ph) : jauge(50)}
+      <div class="jauge-texte">${h ? `<div class="jauge-emoji">${h.emoji}</div><div class="nom">${h.texte}</div><div class="petit gris">${h.ph} % des actions montent</div>` : `<div class="petit gris">Humeur du marché : en attente du robot</div>`}</div></div>
+    <div class="cockpit-phrase"><div class="etiquette">🤖 En une phrase</div><p>${esc(phraseDuJour(m, achats.length, mouv.length))}</p>
+      ${D.etat?.brief && D.etat?.brief_date === auj ? `<div class="petit gris">☀️ Brief de 9 h : ${esc(D.etat.brief)}</div>` : ""}
+      <div class="petit gris">Dernière analyse : ${ilYa(D.etat?.derniere)}</div></div>
+  </div>`;
+
+  // tuiles
+  const tuile = (lien, ico, val, txt, classe = "") => `<a class="tuile ${classe}" href="${lien}"><div class="tuile-ico">${ico}</div><div class="tuile-val">${val}</div><div class="tuile-txt">${txt}</div></a>`;
+  html += `<div class="tuiles">
+    ${tuile("#alertes", "🟢", achats.length, achats.length > 1 ? "achats possibles" : "achat possible", achats.length ? "brille" : "")}
+    ${tuile("#alertes", "🟡", mouv.length, mouv.length > 1 ? "gros mouvements" : "gros mouvement")}
+    ${tuile("#marche", "📈", m?.cac ? `<span class="${coul(m.cac.var)}">${pct(m.cac.var, 1)}</span>` : "—", "CAC 40")}
+  </div>`;
+
+  // duel
+  const moi = D.entrMoi, rob = D.entrRobot;
+  if (moi || rob) {
+    const vMoi = valeurPortefeuille(moi), vRob = valeurPortefeuille(rob);
+    const gMoi = moi && vMoi != null ? vMoi - moi.capital : 0, gRob = rob && vRob != null ? vRob - rob.capital : 0;
+    const total = Math.abs(gMoi) + Math.abs(gRob) || 1;
+    const partMoi = Math.round(50 + (gMoi - gRob) / total * 50);
+    html += `<a class="carte lien duel" href="#entrainement"><div class="ligne"><div class="etiquette">🥊 Toi contre le robot</div><span class="petit gris">Entraînement ›</span></div>
+      <div class="ligne duel-noms"><span>🧑 Toi <b class="chiffre ${coul(gMoi)}">${signe(gMoi)}</b></span><span><b class="chiffre ${coul(gRob)}">${signe(gRob)}</b> Robot 🤖</span></div>
+      <div class="duel-barre"><div style="width:${Math.max(4, Math.min(96, partMoi))}%"></div></div></a>`;
+  }
+
+  // dernières alertes
+  const dernieres = D.alertes.slice(0, 3);
+  html += `<div class="carte"><div class="ligne"><h3 style="margin:0">Dernières alertes</h3><a class="petit" href="#alertes">Tout voir ›</a></div>
+    ${dernieres.length ? dernieres.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}"><div><div class="nom">${a.type === "achat" ? (a.attention ? "⚠️" : "🟢") : "🟡"} ${esc(a.nom)}</div><div class="petit gris">${esc(dateFr(a.date))} · ${heure(a.ts)}</div></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>`).join("") : '<div class="vide petit">Pas encore d\'alerte.</div>'}</div>`;
+  return html;
+};
 
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {

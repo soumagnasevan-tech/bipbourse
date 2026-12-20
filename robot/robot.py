@@ -424,6 +424,7 @@ def main():
         envoyer_push(db, "☀️ Brief du matin", texte, "#marche", "brief", prefs)
         envoyer_telegram(f"☀️ Brief du matin\n{texte}")
         etat["brief_date"] = aujourdhui
+        etat["brief"] = texte
         print("Brief envoyé : " + texte)
 
     etat.update(derniere=firestore.SERVER_TIMESTAMP, lisibles=len(ok), total=len(res),
