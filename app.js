@@ -24,6 +24,7 @@ const firebaseConfig = {
 const CLE_WEB_PUSH = "BEk1WDa4qgziWhURD8CeRWSQZ_Dsqp-HqceqJgkHT5otSqUG0AA9JW7nlCSUHzYR1o7ThXpxqbeU2uEFVmhi6Us";
 const EMAIL_AUTORISE = "soumagnasevan@gmail.com";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
+const VERSION_APPLI = 10;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -223,7 +224,7 @@ function rendre() {
   const nouvellePage = page + "/" + arg !== dernierePage;
   dernierePage = page + "/" + arg;
   const contenu = $("#contenu");
-  contenu.innerHTML = fn(arg);
+  contenu.innerHTML = bandeauPleinEcran() + fn(arg);
   if (nouvellePage) {
     contenu.classList.remove("entree");
     void contenu.offsetWidth;
@@ -251,6 +252,7 @@ document.addEventListener("click", async (e) => {
     else if (a === "filtre-alertes") { etatUI.filtre = v; rendre(); }
     else if (a === "explique") { etatUI.explique.has(v) ? etatUI.explique.delete(v) : etatUI.explique.add(v); rendre(); }
     else if (a === "explique-plus") fenetreExplication(v);
+    else if (a === "fermer-bandeau") { sessionStorage.setItem("bandeau-ferme", "1"); rendre(); }
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
@@ -1051,6 +1053,11 @@ async function reinitialiser() {
 
 // ================================================================ PAGE : Réglages
 const estIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function bandeauPleinEcran() {
+  if (!estIOS || installee() || sessionStorage.getItem("bandeau-ferme")) return "";
+  return `<div class="carte bandeau-installer"><div class="ligne"><b>📱 Pour avoir BipBourse en plein écran</b><button class="btn btn-petit" data-action="fermer-bandeau" aria-label="Fermer">✕</button></div>
+    <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
+}
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };
@@ -1061,7 +1068,7 @@ PAGES.reglages = () => {
   else if (perm === "denied") etatNotif = `<p class="rouge">Les notifications sont bloquées. ${estIOS ? "Va dans Réglages de l'iPhone → Notifications → BipBourse, et active-les." : "Autorise-les dans les réglages du site de ton navigateur (le cadenas à côté de l'adresse)."}</p>`;
   else if (perm === "absent") etatNotif = `<p class="gris">Ce navigateur ne sait pas recevoir de notifications.</p>`;
   else etatNotif = `<button class="btn btn-lime" data-action="notifs">🔔 Activer les notifications</button>`;
-  return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)}</p>
+  return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)} · version ${VERSION_APPLI} · ${installee() ? "appli installée (plein écran)" : "ouverte dans le navigateur"}</p>
     <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
       <div class="separateur"></div>
       ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Brief du matin (vers 9 h 05)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
