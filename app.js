@@ -619,6 +619,20 @@ function bollingerSerie(cl, n = 20, k = 2) {
   return { m, h, b };
 }
 
+// ---------------------------------------------------------------- hauteur des barres (iPhone : Dynamic Island, barre d'accueil)
+(function mesurerBarres() {
+  const maj = () => {
+    const e = document.querySelector(".entete"), m = document.querySelector("#menu");
+    if (e) document.documentElement.style.setProperty("--h-entete", e.offsetHeight + "px");
+    if (m) document.documentElement.style.setProperty("--h-menu", (getComputedStyle(m).position === "fixed" ? m.offsetHeight : 0) + "px");
+  };
+  new ResizeObserver(maj).observe(document.querySelector(".entete"));
+  new ResizeObserver(maj).observe(document.querySelector("#menu"));
+  addEventListener("resize", maj);
+  addEventListener("orientationchange", () => setTimeout(maj, 300));
+  maj();
+})();
+
 // ---------------------------------------------------------------- animations et retours au toucher
 // Vibration légère. Android : navigator.vibrate. iPhone (iOS 18+) : Safari fait vibrer quand on touche un interrupteur.
 const haptique = (() => {
