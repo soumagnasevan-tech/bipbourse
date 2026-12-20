@@ -386,3 +386,9 @@ label.etiquette { display: block; margin: 10px 0 6px; }
 /* fond uni jusqu'aux bords (Safari colore ses zones avec la couleur de la page) */
 html { background: #070708; }
 .bandeau-installer { border-color: var(--lime); background: linear-gradient(160deg, var(--fond-lime), var(--panel) 70%); }
+
+/* iOS 26, appli installée : la zone visible était trop courte (bande vide en bas).
+   Barre d'état « black » (dans index.html) + hauteur 100vh en mode appli. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body { height: 100vh; }
+}
