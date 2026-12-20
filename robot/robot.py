@@ -142,12 +142,18 @@ def ouvrir_firebase():
     return firestore.client()
 
 
-def envoyer_push(db, titre, texte, lien="#alertes", sorte="achat", prefs=None):
-    """Notification sur tous les appareils où tu as touché « Activer les notifications »."""
+def envoyer_push(db, titre, texte, lien="#alertes", sorte="achat", prefs=None, profil=None):
+    """Notification sur les appareils où on a touché « Activer les notifications ».
+    prefs : {profil: préférences}. Chaque appareil suit les préférences de son propriétaire.
+    profil : n'envoyer qu'aux appareils de ce profil (ex. brief personnel)."""
     from firebase_admin import messaging
-    if prefs is not None and not prefs.get(sorte, True):
-        return 0
-    docs = list(db.collection("appareils").stream())
+    prefs = prefs or {}
+    def veut(d):
+        pr = (d.to_dict() or {}).get("profil", "moi")
+        if profil is not None and pr != profil:
+            return False
+        return prefs.get(pr, NOTIF_DEFAUT).get(sorte, True)
+    docs = [d for d in db.collection("appareils").stream() if veut(d)]
     if not docs:
         return 0
     msgs = [messaging.Message(
@@ -298,16 +304,17 @@ def main():
     db = ouvrir_firebase()
     from firebase_admin import firestore
 
-    moi = db.collection("utilisateur").document("moi").get()
-    moi = moi.to_dict() if moi.exists else {}
+    # Profils (chaque personne autorisée a son document : « moi », « papa »…)
+    profils = {d.id: (d.to_dict() or {}) for d in db.collection("utilisateur").stream()}
+    moi = profils.get("moi", {})
     reglages = {**REGLAGES_DEFAUT, **{k: moi[k] for k in REGLAGES_DEFAUT if k in moi}}
-    prefs = {**NOTIF_DEFAUT, **(moi.get("notif") or {})}
+    prefs = {pid: {**NOTIF_DEFAUT, **(p.get("notif") or {})} for pid, p in profils.items()}
     aujourdhui = now.date().isoformat()
 
     # Liste à analyser : univers + favoris
     liste = list(UNIVERS)
     connus = {s for s, _, _ in liste}
-    for f in moi.get("favoris") or []:
+    for f in [f for p in profils.values() for f in (p.get("favoris") or [])]:
         if f.get("s") and f["s"] not in connus:
             liste.append((f["s"], f.get("n") or f["s"], "Favoris"))
             connus.add(f["s"])
@@ -408,8 +415,6 @@ def main():
     etat = etat.to_dict() if etat.exists else {}
     if test_brief or (seance and h >= 9.0 and etat.get("brief_date") != aujourdhui):
         prix_de = lambda s: (analyses.get(s) or {}).get("prix")
-        moi_tr = db.collection("entrainement").document("moi").get()
-        v_moi = valeur_portefeuille(moi_tr.to_dict() if moi_tr.exists else None, prix_de)
         v_rob = valeur_portefeuille(robot, prix_de)
         hier = (now - dt.timedelta(days=4)).date().isoformat()
         recentes = [d.to_dict() for d in db.collection("alertes").where("date", ">=", hier).stream()]
@@ -418,11 +423,15 @@ def main():
         if marche and marche.get("cac"):
             bouts.append(f"CAC 40 {fmt_nb(marche['cac']['prix'], 0)} pts ({fmt_pct(marche['cac']['var'])})")
         bouts.append(f"{nb_achat} alerte{'s' if nb_achat > 1 else ''} d'achat ces derniers jours")
-        if v_moi is not None and v_rob is not None:
-            bouts.append(f"toi {fmt_nb(v_moi)} € · robot {fmt_nb(v_rob)} €")
         texte = " · ".join(bouts)
-        envoyer_push(db, "☀️ Brief du matin", texte, "#marche", "brief", prefs)
-        envoyer_telegram(f"☀️ Brief du matin\n{texte}")
+        for pid in (profils or {"moi": {}}):
+            tr = db.collection("entrainement").document(pid).get()
+            v_p = valeur_portefeuille(tr.to_dict() if tr.exists else None, prix_de)
+            perso = texte + (f" · toi {fmt_nb(v_p)} € · robot {fmt_nb(v_rob)} €"
+                             if v_p is not None and v_rob is not None else "")
+            envoyer_push(db, "☀️ Brief du matin", perso, "#marche", "brief", prefs, profil=pid)
+            if pid == "moi":
+                envoyer_telegram(f"☀️ Brief du matin\n{perso}")
         etat["brief_date"] = aujourdhui
         etat["brief"] = texte
         print("Brief envoyé : " + texte)
