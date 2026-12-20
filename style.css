@@ -264,3 +264,33 @@ label.etiquette { display: block; margin: 10px 0 6px; }
   .tuile-val { font-size: 22px; letter-spacing: -1px; }
 }
 @media (prefers-reduced-motion: reduce) { .jauge * { animation: none !important; } }
+
+/* ---------- niveaux, badges, classement ---------- */
+.niveau-carte { background: radial-gradient(120% 160% at 0% 0%, rgba(111,224,63,.14), transparent 55%), var(--panel); border-color: #2f4a22; }
+.niveau-tete { display: flex; align-items: center; gap: 14px; }
+.niveau-ico { font-size: 40px; width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center;
+  background: var(--fond-lime); border: 1px solid var(--lime); box-shadow: 0 0 20px rgba(111,224,63,.25); flex-shrink: 0; }
+.niveau-nom { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
+.xp-barre { height: 10px; border-radius: 6px; background: var(--panel2); overflow: hidden; margin-bottom: 4px; }
+.xp-barre div { height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--lime-fonce), var(--lime-clair)); box-shadow: 0 0 10px rgba(111,224,63,.6); animation: xp 1.2s ease-out both; }
+@keyframes xp { from { width: 0; } }
+.serie { text-align: center; min-width: 52px; }
+.serie-feu { font-size: 24px; }
+.badges { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 12px; }
+.badge { border: 1px solid var(--bord); border-radius: 12px; padding: 12px 10px; text-align: center; background: var(--panel2); opacity: .55; }
+.badge.ok { opacity: 1; border-color: var(--lime); background: linear-gradient(170deg, var(--fond-lime), var(--panel2) 75%); }
+.badge-ico { font-size: 28px; }
+.badge.ok .badge-ico { filter: drop-shadow(0 0 8px rgba(111,224,63,.5)); }
+.badge-nom { font-weight: 800; font-size: 14px; margin-top: 4px; }
+.badge-desc { color: var(--gris); font-size: 12px; line-height: 1.3; margin-top: 2px; }
+.classement { width: 100%; border-collapse: collapse; }
+.classement th { text-align: right; font-size: 13px; color: var(--gris); padding: 0 4px 8px; }
+.classement td { padding: 9px 4px; border-top: 1px solid var(--bord); text-align: right; font-family: var(--mono); font-weight: 700; }
+.classement td:first-child { text-align: left; font-family: inherit; font-weight: 600; }
+.classement td.gagne { background: rgba(111,224,63,.08); }
+.classement td.gagne::after { content: " 👑"; }
+@media (max-width: 640px) { .badges { grid-template-columns: repeat(2, 1fr); } }
+/* confettis */
+.confettis { position: fixed; inset: 0; pointer-events: none; z-index: 60; overflow: hidden; }
+.confettis i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: tombe 2.2s cubic-bezier(.2,.6,.4,1) forwards; }
+@keyframes tombe { to { transform: translate(var(--dx), 105vh) rotate(var(--r)); opacity: .8; } }
