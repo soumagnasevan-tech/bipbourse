@@ -133,6 +133,7 @@ function demarrerDonnees() {
   ecoute(doc(db, "utilisateur", "moi"), (s) => {
     D.moi = s.data() || {};
     (D.moi.favoris || []).forEach((f) => suivreCours(f.s));
+    majSerieVisites();
     rafraichir();
   });
   ecoute(doc(db, "entrainement", "moi"), (s) => {
@@ -665,6 +666,7 @@ PAGES.entrainement = () => {
       <div class="carte"><div class="etiquette">🤖 Le robot</div>${rob ? `<div class="gros-chiffre">${nb(vRob)} €</div>${perf(vRob, rob)}<div class="petit gris" style="margin-top:6px">Disponible : ${nb(rob.cash)} € · ${rob.positions.length} en cours</div>` : `<div class="gros-chiffre gris">—</div>`}</div>
     </div>
     <div class="carte centre"><b>${verdict}</b></div>
+    ${blocProgression(moi, rob, vMoi, vRob)}
     <div class="carte"><label class="etiquette" for="recherche-achat">🛒 Acheter ce que tu veux</label>
       <input id="recherche-achat" class="champ" placeholder="Nom ou symbole" autocomplete="off" value="${esc(etatUI["recherche-achat"] || "")}">
       <div id="recherche-achat-res" class="resultats">${resultatsRecherche(etatUI["recherche-achat"] || "", "acheter")}</div></div>`;
@@ -682,6 +684,125 @@ PAGES.entrainement = () => {
     <button class="btn btn-rouge" data-action="reinit">↺ Recommencer à zéro</button></div>`;
   return html;
 };
+// ---------------------------------------------------------------- gamification : niveaux, badges, classement
+const NIVEAUX = [
+  [0, "🌱", "Débutant"], [60, "📘", "Apprenti"], [160, "🌿", "Trader en herbe"],
+  [320, "🔍", "Analyste"], [560, "♟️", "Stratège"], [900, "🦅", "Expert"], [1400, "👑", "Maître de la bourse"],
+];
+let serieMaj = false;
+function majSerieVisites() {
+  if (serieMaj || !D.utilisateur) return;
+  serieMaj = true;
+  const auj = aujourdhui(), v = D.moi.visites || {};
+  if (v.derniere === auj) return;
+  const hier = new Date(Date.now() - 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
+  const serie = v.derniere === hier ? (v.serie || 0) + 1 : 1;
+  sauverMoi({ visites: { derniere: auj, serie, record: Math.max(serie, v.record || 0) } }).catch(() => {});
+}
+function statsTrades(p) {
+  const h = p?.historique || [], pos = p?.positions || [];
+  const gagnants = h.filter((x) => (x.gain || 0) > 0);
+  let suite = 0, meilleureSuite = 0;
+  [...h].sort((a, b) => (a.date_vente || "").localeCompare(b.date_vente || "")).forEach((x) => { suite = (x.gain || 0) > 0 ? suite + 1 : 0; meilleureSuite = Math.max(meilleureSuite, suite); });
+  const jours = (x) => (new Date(x.date_vente) - new Date(x.date)) / 864e5;
+  return {
+    nb: h.length, achats: h.length + pos.length, gagnants: gagnants.length,
+    taux: h.length ? Math.round(gagnants.length / h.length * 100) : null,
+    total: h.reduce((s, x) => s + (x.gain || 0), 0),
+    meilleur: h.reduce((m, x) => Math.max(m, x.gain || 0), 0),
+    meilleureSuite,
+    depuisAlerte: [...h, ...pos].some((x) => /^Alerte/.test(x.pourquoi || "")),
+    pourquoi: [...h, ...pos].filter((x) => (x.pourquoi || "").trim()).length,
+    patient: h.some((x) => jours(x) >= 10),
+    stopRespecte: h.some((x) => /stop/i.test(x.raison || "")),
+    differentes: new Set([...h, ...pos].map((x) => x.sym)).size,
+  };
+}
+function badgesDe(st, bat, serie) {
+  return [
+    ["🛒", "Premier pas", "Faire ton premier achat fictif", st.achats >= 1],
+    ["🎯", "Premier trade gagnant", "Revendre une action avec un gain", st.gagnants >= 1],
+    ["🔔", "À l'écoute du robot", "Acheter depuis une alerte", st.depuisAlerte],
+    ["✍️", "Je sais pourquoi", "Noter la raison de 3 achats", st.pourquoi >= 3],
+    ["🧭", "Explorateur", "Essayer 5 entreprises différentes", st.differentes >= 5],
+    ["⏳", "Patient", "Garder une action au moins 10 jours", st.patient],
+    ["🔥", "En feu", "3 trades gagnants de suite", st.meilleureSuite >= 3],
+    ["📚", "Expérimenté", "Terminer 10 trades", st.nb >= 10],
+    ["📅", "Assidu", "Ouvrir BipBourse 5 jours de suite", serie >= 5],
+    ["🏆", "Plus fort que la machine", "Être devant le robot", bat],
+  ].map(([ico, nom, desc, ok]) => ({ ico, nom, desc, ok: !!ok }));
+}
+function xpDe(st, badges) {
+  return st.achats * 10 + st.nb * 10 + st.gagnants * 20 + badges.filter((b) => b.ok).length * 40;
+}
+function niveauDe(xp) {
+  let i = 0; while (i + 1 < NIVEAUX.length && xp >= NIVEAUX[i + 1][0]) i++;
+  const [seuil, ico, nom] = NIVEAUX[i], suivant = NIVEAUX[i + 1];
+  return { num: i + 1, ico, nom, seuil, suivant: suivant ? suivant[0] : null, nomSuivant: suivant ? suivant[2] : null,
+    pct: suivant ? Math.round((xp - seuil) / (suivant[0] - seuil) * 100) : 100 };
+}
+function annoncerNouveauxBadges(badges) {
+  const cle = "bipbourse-badges", vus = new Set(JSON.parse(localStorage.getItem(cle) || "null") || []);
+  const premiereFois = !localStorage.getItem(cle);
+  const nouveaux = badges.filter((b) => b.ok && !vus.has(b.nom));
+  if (!nouveaux.length) return;
+  nouveaux.forEach((b) => vus.add(b.nom));
+  localStorage.setItem(cle, JSON.stringify([...vus]));
+  if (premiereFois) return; // pas de pluie de confettis pour les badges déjà gagnés avant cette version
+  const b = nouveaux[0];
+  toast(`🏅 Nouveau badge : <b>${esc(b.ico + " " + b.nom)}</b>${nouveaux.length > 1 ? ` (+${nouveaux.length - 1})` : ""}`, 5000);
+  confettis();
+}
+function confettis() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const zone = document.createElement("div");
+  zone.className = "confettis";
+  const couleurs = ["#6fe03f", "#8bea63", "#ffb547", "#ffffff", "#ff4d5e"];
+  for (let i = 0; i < 70; i++) {
+    const c = document.createElement("i");
+    c.style.left = Math.random() * 100 + "%";
+    c.style.background = couleurs[i % couleurs.length];
+    c.style.animationDelay = Math.random() * 0.4 + "s";
+    c.style.setProperty("--dx", (Math.random() * 120 - 60) + "px");
+    c.style.setProperty("--r", (Math.random() * 720 - 360) + "deg");
+    zone.appendChild(c);
+  }
+  document.body.appendChild(zone);
+  setTimeout(() => zone.remove(), 2600);
+}
+function blocProgression(moi, rob, vMoi, vRob) {
+  const st = statsTrades(moi), sr = statsTrades(rob);
+  const gMoi = vMoi != null ? vMoi - moi.capital : 0, gRob = rob && vRob != null ? vRob - rob.capital : null;
+  const bat = gRob != null && st.achats > 0 && gMoi > gRob;
+  const serie = D.moi.visites?.serie || 0;
+  const badges = badgesDe(st, bat, serie);
+  const xp = xpDe(st, badges), niv = niveauDe(xp);
+  apresRendu.push(() => annoncerNouveauxBadges(badges));
+  const nbOk = badges.filter((b) => b.ok).length;
+  const ligne = (titre, a, b, fmt, plusGrandGagne = true) => {
+    const gagneMoi = a != null && b != null && (plusGrandGagne ? a > b : a < b), gagneRob = a != null && b != null && (plusGrandGagne ? b > a : b < a);
+    return `<tr><td class="gris">${titre}</td><td class="${gagneMoi ? "gagne" : ""}">${a == null ? "—" : fmt(a)}</td><td class="${gagneRob ? "gagne" : ""}">${b == null ? "—" : fmt(b)}</td></tr>`;
+  };
+  return `<div class="carte niveau-carte">
+      <div class="niveau-tete"><div class="niveau-ico">${niv.ico}</div>
+        <div style="flex:1"><div class="etiquette">Niveau ${niv.num}</div><div class="niveau-nom">${niv.nom}</div>
+          <div class="xp-barre"><div style="width:${niv.pct}%"></div></div>
+          <div class="petit gris">${xp} XP${niv.suivant ? ` · encore ${niv.suivant - xp} XP pour « ${niv.nomSuivant} »` : " · niveau maximum !"}</div></div>
+        <div class="serie" title="Jours de suite"><div class="serie-feu">🔥</div><div class="chiffre">${serie}</div><div class="petit gris">jour${serie > 1 ? "s" : ""}</div></div>
+      </div>
+      <p class="petit gris" style="margin:10px 0 0">Tu gagnes des XP en achetant (+10), en terminant un trade (+10), en gagnant (+20) et avec chaque badge (+40).</p>
+    </div>
+    <div class="carte"><div class="ligne"><h3 style="margin:0">Badges</h3><span class="petit gris">${nbOk} / ${badges.length}</span></div>
+      <div class="badges">${badges.map((b) => `<div class="badge ${b.ok ? "ok" : ""}" title="${esc(b.desc)}"><div class="badge-ico">${b.ok ? b.ico : "🔒"}</div><div class="badge-nom">${esc(b.nom)}</div><div class="badge-desc">${esc(b.desc)}</div></div>`).join("")}</div></div>
+    ${rob ? `<div class="carte"><h3>Classement</h3><table class="classement"><thead><tr><th></th><th>🧑 Toi</th><th>🤖 Robot</th></tr></thead><tbody>
+      ${ligne("Gain total", gMoi, gRob, (x) => signe(x))}
+      ${ligne("Trades terminés", st.nb, sr.nb, (x) => x)}
+      ${ligne("Trades gagnants", st.taux, sr.taux, (x) => x + " %")}
+      ${ligne("Meilleur trade", st.nb ? st.meilleur : null, sr.nb ? sr.meilleur : null, (x) => signe(x))}
+      ${ligne("Meilleure série", st.meilleureSuite, sr.meilleureSuite, (x) => x)}
+    </tbody></table></div>` : ""}`;
+}
+
 function lignePosition(p, port, moi) {
   const prix = prixDe(p.sym);
   const brut = prix != null ? p.qte * prix : null;
