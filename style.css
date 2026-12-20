@@ -537,3 +537,9 @@ body, .contenu, .carte, .menu, .entete { transition: background-color .4s ease, 
   .titre-lecon { font-size: 22px; }
 }
 @media (prefers-reduced-motion: reduce) { .choix-btn.bon, .choix-btn.faux, .grade-monte-ico { animation: none; } }
+
+/* ---------- résumé de l'entreprise ---------- */
+.resume { border-left: 4px solid var(--lime); }
+.resume-tete { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.resume p { margin: 8px 0 4px; font-size: 16px; line-height: 1.45; }
+.resume-secteur { color: var(--lime); border-color: rgba(var(--accent-rgb), .5); background: var(--fond-lime); }
