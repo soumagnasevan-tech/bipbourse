@@ -149,6 +149,8 @@ function demarrerDonnees() {
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
     D.alertes = s.docs.map((d) => d.data());
+    // anciennes alertes sans mini-courbe : on lit la courbe dans les cours (30 plus récentes)
+    D.alertes.slice(0, 30).forEach((a) => { if (!a.mini) suivreCours(a.sym); });
     rafraichir();
   });
 }
@@ -325,6 +327,7 @@ function carteAlerte(a) {
       <div class="ligne"><div><span class="pastille ${a.attention ? "rouge" : "vert"}">${a.attention ? "⚠️ ATTENTION" : "🟢 ACHAT POSSIBLE"}</span> <span class="petit gris">${heure(a.ts)}</span></div>
         <span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>
       <div class="ligne" style="margin-top:8px"><div class="nom" style="font-size:18px">${esc(a.nom)} <span class="petit gris">${esc(a.sym)}</span></div><div class="gros-chiffre" style="font-size:22px">${nb(a.prix)} ${d}</div></div>
+      ${miniGraph(a)}
       ${a.attention ? `<p class="rouge" style="margin:8px 0"><b>Grosse chute aujourd'hui.</b> C'est souvent une mauvaise nouvelle : vérifie l'actualité avant d'acheter.</p>` : ""}
       <div class="separateur"></div>
       <div class="ligne"><span class="gris">Combien</span><span class="chiffre">${nb(a.mise, 0)} € · ${nb(a.qte, 3)} action${a.qte >= 2 ? "s" : ""}</span></div>
@@ -339,6 +342,7 @@ function carteAlerte(a) {
   return `<div class="carte mouvement lien" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}">
     <div class="ligne"><div><span class="pastille orange">🟡 GROS MOUVEMENT</span> <span class="petit gris">${heure(a.ts)}</span></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>
     <div class="ligne" style="margin-top:8px"><div class="nom" style="font-size:17px">${esc(a.nom)} <span class="petit gris">${esc(a.sym)}</span></div><div class="chiffre">${nb(a.prix)} ${d}</div></div>
+    ${miniGraph(a)}
     <p class="texte-aide" style="margin:8px 0 0">Pas un signal d'achat. Regarde l'actualité : résultats, contrat, rachat…</p></div>`;
 }
 
@@ -464,6 +468,40 @@ function bollingerSerie(cl, n = 20, k = 2) {
     m.push(moy); h.push(moy + k * sd); b.push(moy - k * sd);
   }
   return { m, h, b };
+}
+
+// ---------------------------------------------------------------- mini-graphique des cartes d'alerte
+const dejaAnimees = new Set();
+function miniGraph(a) {
+  const cl = (a.mini && a.mini.length >= 22) ? a.mini : (D.cours[a.sym]?.closes || []).slice(-40);
+  if (cl.length < 22) return "";
+  const bandes = bollingerSerie(cl);
+  const N = 20, deb = cl.length - N;
+  const v = cl.slice(deb), bas = bandes.b.slice(deb), haut = bandes.h.slice(deb);
+  const W = 320, H = 70, m = 6;
+  const tous = [...v, ...bas, ...haut].filter((x) => x != null);
+  let min = Math.min(...tous), max = Math.max(...tous);
+  if (min === max) { min -= 1; max += 1; }
+  const X = (i) => m + i / (N - 1) * (W - 2 * m), Y = (x) => m + (1 - (x - min) / (max - min)) * (H - 2 * m);
+  const pts = (arr) => arr.map((x, i) => `${X(i).toFixed(1)},${Y(x).toFixed(1)}`);
+  const pPrix = pts(v), pBas = pts(bas), pHaut = pts(haut);
+  const sous = v[N - 1] < bas[N - 1];
+  // animation seulement la première fois qu'on voit la carte (sinon elle rejouerait à chaque mise à jour)
+  const cle = a.id || a.sym + a.date + a.type;
+  const anime = !dejaAnimees.has(cle);
+  dejaAnimees.add(cle);
+  const uid = "mg" + Math.random().toString(36).slice(2, 8);
+  return `<div class="mini-graph ${anime ? "anime" : ""}" title="Les 20 derniers jours">
+    <svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <defs><linearGradient id="${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fe03f" stop-opacity=".28"/><stop offset="1" stop-color="#6fe03f" stop-opacity="0"/></linearGradient></defs>
+      <path d="M${pHaut.join("L")}L${[...pBas].reverse().join("L")}Z" fill="#fff" fill-opacity=".04"/>
+      <path class="mg-zone" d="M${pBas.join("L")}L${X(N - 1)},${H}L${X(0)},${H}Z" fill="url(#${uid})"/>
+      <path class="mg-bas" d="M${pBas.join("L")}" pathLength="100"/>
+      <path class="mg-prix" d="M${pPrix.join("L")}" pathLength="100"/>
+      <circle class="mg-point ${sous ? "sous" : ""}" cx="${X(N - 1)}" cy="${Y(v[N - 1])}" r="4"/>
+    </svg>
+    <div class="mg-legende"><span><i class="l-prix"></i>Prix (20 j)</span><span><i class="l-bas"></i>Bande basse${sous ? " · <b class=\"lime\">prix en dessous</b>" : ""}</span></div>
+  </div>`;
 }
 
 // ---------------------------------------------------------------- graphique SVG (avec survol / doigt)

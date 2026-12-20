@@ -205,3 +205,22 @@ label.etiquette { display: block; margin: 10px 0 6px; }
   .fenetre-fond { align-items: flex-end; padding: 0; }
   .fenetre { border-radius: 18px 18px 0 0; padding-bottom: calc(20px + var(--bas)); }
 }
+
+/* ---------- mini-graphique des alertes ---------- */
+.mini-graph { margin: 10px 0 2px; }
+.mini-graph svg { width: 100%; height: auto; display: block; overflow: visible; }
+.mg-prix { fill: none; stroke: #fff; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.mg-bas { fill: none; stroke: var(--lime); stroke-width: 2; stroke-dasharray: 4 3; filter: drop-shadow(0 0 4px rgba(111,224,63,.8)); }
+.mg-point { fill: #fff; }
+.mg-point.sous { fill: var(--lime); stroke: #fff; stroke-width: 1.5; animation: mg-pouls 1.8s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+.mg-legende { display: flex; gap: 14px; flex-wrap: wrap; color: var(--gris); font-size: 12px; margin-top: 4px; }
+.mg-legende i { display: inline-block; width: 14px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 2px solid #fff; }
+.mg-legende i.l-bas { border-top: 2px dashed var(--lime); }
+.mini-graph.anime .mg-prix { stroke-dasharray: 100; stroke-dashoffset: 100; animation: mg-trace 1.1s ease-out .1s forwards; }
+.mini-graph.anime .mg-zone, .mini-graph.anime .mg-bas { opacity: 0; animation: mg-apparait .6s ease-out .5s forwards; }
+.mini-graph.anime .mg-point { opacity: 0; animation: mg-apparait .3s ease-out 1.1s forwards; }
+.mini-graph.anime .mg-point.sous { animation: mg-apparait .3s ease-out 1.1s forwards, mg-pouls 1.8s ease-out 1.4s infinite; }
+@keyframes mg-trace { to { stroke-dashoffset: 0; } }
+@keyframes mg-apparait { to { opacity: 1; } }
+@keyframes mg-pouls { 0% { filter: drop-shadow(0 0 0 rgba(111,224,63,.9)); } 70% { filter: drop-shadow(0 0 7px rgba(111,224,63,0)); } 100% { filter: none; } }
+@media (prefers-reduced-motion: reduce) { .mini-graph * { animation: none !important; opacity: 1 !important; stroke-dashoffset: 0 !important; } }
