@@ -119,7 +119,8 @@ REQUETES_GENERALES = [
 
 
 def sans_accents(t):
-    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
+    t = t.lower().replace("’", "'").replace("‘", "'")
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
 
 
 # thème : mots-clés (sans accents, minuscules). L'ordre compte : le premier thème trouvé gagne.
@@ -210,7 +211,14 @@ def actions_citees(titre, noms):
     trouve = []
     for sym, nom in noms.items():
         n = sans_accents(nom)
-        if len(n) >= 3 and re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", t):
+        if len(n) < 3:
+            continue
+        if len(n) <= 4:
+            # nom court (SES, Bic, Axa…) : on exige la majuscule, pour ne pas confondre avec « ses », « axa »…
+            if re.search(r"(?<![\w])" + re.escape(nom) + r"(?![\w])", titre) or \
+               re.search(r"(?<![\w])" + re.escape(nom.upper()) + r"(?![\w])", titre):
+                trouve.append(sym)
+        elif re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", t):
             trouve.append(sym)
     return trouve
 
