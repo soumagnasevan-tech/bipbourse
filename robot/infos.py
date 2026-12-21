@@ -97,3 +97,148 @@ def phrase_evenement(e, devise="€"):
     if t == "fed":
         return "La Fed américaine annonce ses taux (vers 20 h) : Wall Street peut s'agiter."
     return e["nom"]
+
+
+# ------------------------------------------------------------------ actualités
+import email.utils  # noqa: E402
+import hashlib  # noqa: E402
+import re  # noqa: E402
+import unicodedata  # noqa: E402
+import xml.etree.ElementTree as ET  # noqa: E402
+
+import requests  # noqa: E402
+
+GNEWS = "https://news.google.com/rss/search"
+ENTETES = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+REQUETES_GENERALES = [
+    "CAC 40 Bourse de Paris",
+    "BCE OR Fed taux d'intérêt",
+    "marchés financiers Wall Street",
+    "pétrole OR inflation OR droits de douane économie",
+]
+
+
+def sans_accents(t):
+    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
+
+
+# thème : mots-clés (sans accents, minuscules). L'ordre compte : le premier thème trouvé gagne.
+THEMES = [
+    ("previsions", ["prevision", "objectif annuel", "objectifs annuels", "avertissement", "releve ses objectifs",
+                    "abaisse ses objectifs", "guidance", "perspectives"]),
+    ("recommandation", ["recommandation", "objectif de cours", "relevee a l'achat", "releve a l'achat",
+                        "degrade", "rehausse", "a l'achat", "a la vente", "surperformance", "sous-performance"]),
+    ("resultats", ["resultat", "benefice", "chiffre d'affaires", "ventes", "trimestre", "semestre", "perte nette",
+                   "marge"]),
+    ("dividende", ["dividende", "rachat d'actions", "rachats d'actions"]),
+    ("acquisition", ["acquisition", "rachete", "rachat de", "fusion", "opa ", "offre publique", "cession",
+                     "cede ", "s'empare"]),
+    ("contrat", ["contrat", "commande", "remporte", "decroche"]),
+    ("justice", ["amende", "enquete", "proces", "condamne", "plainte", "sanction", "perquisition"]),
+    ("taux", ["bce", "fed ", "la fed", "taux d'interet", "taux directeur", "banque centrale", "lagarde", "powell"]),
+    ("inflation", ["inflation", "prix a la consommation"]),
+    ("petrole", ["petrole", "brent", "opep", "baril"]),
+    ("douanes", ["droits de douane", "tarifs douaniers", "guerre commerciale", "taxe sur les importations"]),
+    ("chine", ["chine", "chinois", "pekin"]),
+    ("social", ["greve", "licenciement", "plan social", "suppression de postes", "suppressions de postes"]),
+    ("tech", ["intelligence artificielle", " ia ", "puce", "semi-conducteur", "nvidia", "data center"]),
+    ("geopolitique", ["guerre", "ukraine", "russie", "iran", "israel", "missile", "conflit", "otan"]),
+    ("politique", ["gouvernement", "budget", "censure", "dissolution", "election", "premier ministre",
+                   "assemblee nationale"]),
+    ("notation", ["moody's", "fitch", "standard & poor", "note souveraine", "note de la france"]),
+]
+MOTS_POSITIFS = ["hausse", "bondit", "grimpe", "s'envole", "progresse", "depasse", "record", "meilleur", "superieur",
+                 "releve", "rehausse", "remporte", "decroche", "accelere", "rebondit", "a l'achat", "baisse des taux",
+                 "baisse ses taux", "surperformance", "solide", "optimiste", "envolee"]
+MOTS_NEGATIFS = ["baisse", "recul", "chute", "plonge", "decoit", "decevant", "inferieur", "abaisse", "decoiv", "decu", "avertissement",
+                 "degrade", "perte", "deficit", "ralentit", "s'effondre", "hausse des taux", "releve ses taux",
+                 "a la vente", "sous-performance", "inquiet", "menace", "sanction", "amende", "greve"]
+
+
+def theme_de(titre):
+    t = " " + sans_accents(titre) + " "
+    for nom, mots in THEMES:
+        if any(m in t for m in mots):
+            return nom
+    return "autre"
+
+
+def sens_de(titre, theme):
+    t = " " + sans_accents(titre) + " "
+    # cas où « baisse » est une bonne nouvelle
+    if theme == "taux" and ("baisse des taux" in t or "baisse ses taux" in t or "abaisse ses taux" in t):
+        return 1
+    if theme == "inflation" and ("ralenti" in t or "recule" in t or "baisse" in t):
+        return 1
+    p = sum(1 for m in MOTS_POSITIFS if m in t)
+    n = sum(1 for m in MOTS_NEGATIFS if m in t)
+    if theme in ("justice", "social"):
+        n += 1
+    if theme == "contrat":
+        p += 1
+    return 1 if p > n else -1 if n > p else 0
+
+
+def lire_rss(requete, jours=2, n=8):
+    try:
+        r = requests.get(GNEWS, params={"q": f"{requete} when:{jours}d", "hl": "fr", "gl": "FR", "ceid": "FR:fr"},
+                         headers=ENTETES, timeout=20)
+        r.raise_for_status()
+        racine = ET.fromstring(r.content)
+    except Exception:
+        return []
+    out = []
+    for it in racine.iter("item"):
+        titre = (it.findtext("title") or "").strip()
+        source = (it.findtext("source") or "").strip()
+        if source and titre.endswith(" - " + source):
+            titre = titre[: -len(source) - 3].strip()
+        try:
+            quand = email.utils.parsedate_to_datetime(it.findtext("pubDate")).astimezone(dt.timezone.utc)
+        except Exception:
+            quand = None
+        out.append({"titre": titre, "source": source, "lien": it.findtext("link") or "",
+                    "ts": quand.isoformat() if quand else None})
+        if len(out) >= n:
+            break
+    return out
+
+
+def actions_citees(titre, noms):
+    """noms : {sym: nom}. Renvoie les symboles dont le nom apparaît dans le titre."""
+    t = sans_accents(titre)
+    trouve = []
+    for sym, nom in noms.items():
+        n = sans_accents(nom)
+        if len(n) >= 3 and re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", t):
+            trouve.append(sym)
+    return trouve
+
+
+def lire_actus(suivies, univers):
+    """suivies : [(sym, nom)] des actions des profils (favoris, positions) ; univers : {sym: nom}.
+    Renvoie une liste d'actualités classées (les plus importantes d'abord)."""
+    requetes = [(q, None) for q in REQUETES_GENERALES]
+    requetes += [(f'"{nom}" bourse OR action', sym) for sym, nom in suivies[:20]]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        lots = list(pool.map(lambda x: (x[1], lire_rss(x[0])), requetes))
+    vues, actus = set(), []
+    maintenant = dt.datetime.now(dt.timezone.utc)
+    for sym_req, lot in lots:
+        for a in lot:
+            cle = sans_accents(a["titre"])[:80]
+            if not a["titre"] or cle in vues:
+                continue
+            vues.add(cle)
+            theme = theme_de(a["titre"])
+            syms = actions_citees(a["titre"], univers)
+            if sym_req and sym_req not in syms:
+                # la recherche était sur cette action : on ne garde que si le nom est vraiment dans le titre
+                continue
+            age_h = (maintenant - dt.datetime.fromisoformat(a["ts"])).total_seconds() / 3600 if a["ts"] else 24
+            score = (6 if any(s in dict(suivies) for s in syms) else 0) + (2 if theme != "autre" else 0) \
+                + (1 if syms else 0) - age_h / 12
+            actus.append({**a, "id": hashlib.md5(cle.encode()).hexdigest()[:10], "theme": theme,
+                          "sens": sens_de(a["titre"], theme), "syms": syms[:5], "score": round(score, 2)})
+    actus.sort(key=lambda a: -a["score"])
+    return actus[:40]

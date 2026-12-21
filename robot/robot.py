@@ -47,7 +47,7 @@ SEUIL_CHUTE = 10.0      # au-delà : « vérifie l'actualité avant d'acheter »
 STOP_LOSS = 0.08
 STOP_SUIVEUR = 0.15
 REGLAGES_DEFAUT = {"capital": 20.0, "mise": 10.0, "frais": "fixe"}
-NOTIF_DEFAUT = {"achat": True, "mouvement": True, "brief": True, "favori": True, "calendrier": True}
+NOTIF_DEFAUT = {"achat": True, "mouvement": True, "brief": True, "favori": True, "calendrier": True, "actu": True}
 SEUIL_FAVORI = 3.0      # % : alerte par défaut sur une action suivie (réglable action par action)
 
 
@@ -483,6 +483,62 @@ def calendrier_du_jour(db, liste, etat, aujourdhui, essai=False):
     return ev
 
 
+def mes_actions(db, p, pid):
+    """Symboles qui concernent un profil : ses actions suivies et ses positions d'entraînement."""
+    mes = {f.get("s"): f.get("n") or f.get("s") for f in (p.get("favoris") or []) if f.get("s")}
+    tr = db.collection("entrainement").document(pid).get()
+    for x in ((tr.to_dict() or {}).get("positions") or []) if tr.exists else []:
+        mes.setdefault(x.get("sym"), x.get("nom") or x.get("sym"))
+    return mes
+
+
+def actus_du_moment(db, profils, liste, etat, prefs, essai=False, forcer=False):
+    """Actualités (Google Actualités, en français), classées par thème. Relu au plus toutes les 90 minutes.
+    Bip si une nouvelle importante touche une action d'un profil."""
+    from firebase_admin import firestore
+    ref = db.collection("actus").document("jour")
+    dernier = etat.get("actus_ts")
+    if not (essai or forcer) and dernier and time.time() - dernier < 90 * 60:
+        s = ref.get()
+        return (s.to_dict() or {}).get("liste", []) if s.exists else []
+    mes_par_profil = {pid: mes_actions(db, p, pid) for pid, p in (profils or {"moi": {}}).items()}
+    suivies = {}
+    for mes in mes_par_profil.values():
+        suivies.update(mes)
+    univers = {s: n for s, n, _ in liste}
+    univers.update(suivies)
+    debut = time.time()
+    actus = infos.lire_actus(list(suivies.items()), univers)
+    print(f"Actualités : {len(actus)} lues en {time.time() - debut:.0f} s.")
+    if essai:
+        for a in actus[:20]:
+            print(f"   [{a['theme']:>13} {a['sens']:+d}] {a['titre'][:90]} ({a['source']}) {a['syms']}")
+        return actus
+    ref.set({"maj": firestore.SERVER_TIMESTAMP, "liste": actus})
+    etat["actus_ts"] = time.time()
+    vus = set(etat.get("actus_vus") or [])
+    premiere_fois = not vus
+    for pid, mes in mes_par_profil.items():
+        nouvelles = [a for a in actus if a["id"] not in vus and a["theme"] != "autre"
+                     and any(s in mes for s in a["syms"])]
+        if premiere_fois:
+            break  # au tout premier passage on ne bipe pas tout l'historique
+        for a in nouvelles[:2]:
+            noms = ", ".join(mes[s] for s in a["syms"] if s in mes)
+            envoyer_push(db, f"📰 {noms} : une nouvelle à comprendre", a["titre"], f"#actu/{a['id']}", "actu",
+                         prefs, profil=pid)
+    etat["actus_vus"] = ([a["id"] for a in actus] + list(vus))[:300]
+    return actus
+
+
+def actus_profil(actus, mes, n=3):
+    """Les nouvelles à mettre dans le briefing d'un profil : d'abord ses actions, puis l'économie."""
+    a_lui = [a for a in actus if any(s in mes for s in a["syms"])]
+    eco = [a for a in actus if a["theme"] in ("taux", "inflation", "petrole", "douanes", "geopolitique", "politique",
+                                               "chine", "tech", "notation") and a not in a_lui]
+    return [{"id": a["id"], "titre": a["titre"], "source": a["source"]} for a in (a_lui[:2] + eco)[:n]]
+
+
 def agenda_profil(db, p, pid, cal, aujourdhui):
     """Les événements d'aujourd'hui et de demain qui concernent ce profil (ses actions + banques centrales)."""
     mes = {f.get("s") for f in (p.get("favoris") or [])}
@@ -498,7 +554,7 @@ def agenda_profil(db, p, pid, cal, aujourdhui):
     return [court(e) for e in du_jour], [court(e) for e in suivant], demain
 
 
-def briefings(db, profils, prefs, aujourdhui, cal=None, essai=False):
+def briefings(db, profils, prefs, aujourdhui, cal=None, actus=None, essai=False):
     """Prépare et envoie le briefing du matin de chaque profil."""
     from firebase_admin import firestore
     monde = lire_monde()
@@ -523,7 +579,9 @@ def briefings(db, profils, prefs, aujourdhui, cal=None, essai=False):
             en_plus.append({"ico": "🗓️", "texte": f"{qd} : " + ", ".join(
                 f"{e['nom']} ({'résultats' if e['type'] == 'resultats' else 'dividende' if e['type'] in ('detachement', 'paiement') else 'taux'})"
                 for e in dem[:3]) + "."})
-        b = faire_briefing(db, pid, {"favoris": fav, "agenda": auj, "en_plus": en_plus}, monde, alertes, aujourdhui)
+        b = faire_briefing(db, pid, {"favoris": fav, "agenda": auj, "en_plus": en_plus,
+                                     "actus": actus_profil(actus or [], mes_actions(db, p, pid))},
+                           monde, alertes, aujourdhui)
         resultat[pid] = b
         if essai:
             print(json.dumps(b, ensure_ascii=False, indent=1))
@@ -582,20 +640,23 @@ def main():
     if essai:
         print("MODE ESSAI : rien n'est écrit ni envoyé.")
         cal = calendrier_du_jour(db, liste, etat, aujourdhui, essai=True)
-        briefings(db, profils, prefs, aujourdhui, cal, essai=True)
+        actus = actus_du_moment(db, profils, liste, etat, prefs, essai=True)
+        briefings(db, profils, prefs, aujourdhui, cal, actus, essai=True)
         return
     # Avant 9 h : seulement le briefing du matin (une fois par jour)
     if avant_ouverture and not (force or test_brief):
         if etat.get("briefing_date") != aujourdhui:
             cal = calendrier_du_jour(db, liste, etat, aujourdhui)
-            briefings(db, profils, prefs, aujourdhui, cal)
+            actus = actus_du_moment(db, profils, liste, etat, prefs, forcer=True)
+            briefings(db, profils, prefs, aujourdhui, cal, actus)
             etat_ref.set({"briefing_date": aujourdhui, "briefing_ts": firestore.SERVER_TIMESTAMP,
-                          "calendrier_date": etat.get("calendrier_date")}, merge=True)
+                          **{k: etat.get(k) for k in ("calendrier_date", "actus_ts", "actus_vus")}}, merge=True)
             print("Briefing du matin envoyé.")
         else:
             print("Briefing déjà envoyé ce matin.")
         return
 
+    liste_complete = list(liste)
     if soir_usa and not force:
         liste = [x for x in liste if x[2] in ("USA", "Favoris")]
     print(f"Analyse de {len(liste)} actions…")
@@ -679,6 +740,13 @@ def main():
     # 3 bis. Tes actions suivies : alerte quand elles bougent plus que ton seuil
     alertes_favoris(db, profils, prefs, analyses, etat, aujourdhui)
 
+    # 3 ter. L'actualité (toutes les 90 minutes environ)
+    if not soir_usa or force:
+        try:
+            actus_du_moment(db, profils, liste_complete, etat, prefs)
+        except Exception as e:
+            print(f"   (actualités indisponibles : {e})")
+
     # 4. Le robot joue aussi
     portefeuille_robot(db, reglages, analyses, achats, aujourdhui)
 
@@ -691,7 +759,8 @@ def main():
 
     # 6. Briefing du matin (s'il n'est pas parti avant 9 h, par exemple si GitHub était en retard)
     if test_brief or (seance and etat.get("briefing_date") != aujourdhui):
-        briefings(db, profils, prefs, aujourdhui, calendrier_du_jour(db, liste, etat, aujourdhui))
+        briefings(db, profils, prefs, aujourdhui, calendrier_du_jour(db, liste, etat, aujourdhui),
+                  actus_du_moment(db, profils, liste, etat, prefs))
         etat["briefing_date"] = aujourdhui
         etat["briefing_ts"] = firestore.SERVER_TIMESTAMP
         print("Briefing du matin envoyé.")
