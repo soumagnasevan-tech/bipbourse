@@ -160,6 +160,7 @@ function demarrerDonnees() {
     rafraichir();
   });
   ecoute(doc(db, "marche", "jour"), (s) => { D.marche = s.data() || null; rafraichir(); });
+  ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
     D.alertes = s.docs.map((d) => d.data());
@@ -268,6 +269,7 @@ document.addEventListener("click", async (e) => {
     else if (a === "theme") { appliquerTheme(v); rendre(); toast(`🎨 Thème « ${esc(THEMES.find((t) => t[0] === v)?.[1] || v)} »`, 1800); }
     else if (a === "fermer-bandeau") { sessionStorage.setItem("bandeau-ferme", "1"); rendre(); }
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
+    else if (a === "briefing-ecouter") ecouterBriefing();
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
     else if (a === "confirmer-achat") await confirmerAchat();
@@ -387,13 +389,13 @@ PAGES.accueil = () => {
   const prenom = (D.utilisateur?.displayName || "").split(" ")[0];
   const salut = (heureP < 18 ? "Bonjour" : "Bonsoir") + (prenom ? " " + esc(prenom) : "");
   let html = `<div class="cockpit-entete"><div><div class="etiquette">${esc(dateFr(auj))}</div><h1 class="titre-page">${salut} 👋</h1></div></div>`;
+  html += carteBriefingAccueil(heureP);
 
   // jauge + phrase du jour
   html += `<div class="carte cockpit-humeur">
     <div class="cockpit-jauge">${h ? jauge(h.ph) : jauge(50)}
       <div class="jauge-texte">${h ? `<div class="jauge-emoji">${h.emoji}</div><div class="nom">${h.texte}</div><div class="petit gris">${h.ph} % des actions montent</div>` : `<div class="petit gris">Humeur du marché : en attente du robot</div>`}</div></div>
     <div class="cockpit-phrase"><div class="etiquette">🤖 En une phrase</div><p>${esc(phraseDuJour(m, achats.length, mouv.length))}</p>
-      ${D.etat?.brief && D.etat?.brief_date === auj ? `<div class="petit gris">☀️ Brief de 9 h : ${esc(D.etat.brief)}</div>` : ""}
       <div class="petit gris">Dernière analyse : ${ilYa(D.etat?.derniere)}</div></div>
   </div>`;
 
@@ -423,6 +425,81 @@ PAGES.accueil = () => {
     ${dernieres.length ? dernieres.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}"><div><div class="nom">${a.type === "achat" ? (a.attention ? "⚠️" : "🟢") : "🟡"} ${esc(a.nom)}</div><div class="petit gris">${esc(dateFr(a.date))} · ${heure(a.ts)}</div></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>`).join("") : '<div class="vide petit">Pas encore d\'alerte.</div>'}</div>`;
   return html;
 };
+
+// ================================================================ Briefing du matin (30 secondes)
+const heureH = (t) => (t || "").replace(/^0/, "").replace(":", " h ");
+const briefingDuJour = () => D.briefing?.date === aujourdhui() ? D.briefing : null;
+function carteBriefingAccueil(heureP) {
+  const b = briefingDuJour();
+  const semaine = [1, 2, 3, 4, 5].includes(new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" })).getDay());
+  if (!b) {
+    if (!semaine || heureP >= 12) return "";
+    return `<div class="carte briefing-attente"><span class="briefing-meteo">☕</span><div><div class="etiquette">Briefing du matin</div><div class="petit gris">Le robot le prépare vers 8 h 30, avant l'ouverture de 9 h.</div></div></div>`;
+  }
+  if (heureP >= 13) {
+    return `<a class="carte lien briefing-mini" href="#briefing"><span>${esc(b.meteo)}</span><span class="petit">Relire le briefing de ${esc(heureH(b.heure))}</span><span class="petit gris">›</span></a>`;
+  }
+  const p = b.points?.[0];
+  return `<a class="carte lien briefing-carte" href="#briefing">
+    <div class="briefing-haut"><span class="briefing-meteo">${esc(b.meteo)}</span>
+      <div style="flex:1"><div class="etiquette">☀️ Briefing du matin · 30 s</div><div class="nom">${esc(b.meteo_txt)}</div></div>
+      <span class="pastille briefing-lire">▶ Lire</span></div>
+    ${p ? `<p class="briefing-extrait">${esc(p.ico)} ${esc(p.texte)}</p>` : ""}
+    <div class="briefing-monde">${(b.monde || []).slice(0, 4).map((m) => `<span><span class="petit">${esc(m.ico)} ${esc(m.nom)}</span> <b class="chiffre ${coul(m.var)}">${pct(m.var)}</b></span>`).join("")}</div>
+  </a>`;
+}
+PAGES.briefing = () => {
+  const b = D.briefing;
+  let html = `<p><a href="#accueil">‹ Accueil</a></p>`;
+  if (!b) return html + `<h1 class="titre-page">Briefing du matin</h1><div class="carte vide">Pas encore de briefing.<br>Le robot le prépare chaque jour de bourse vers 8 h 30, avant l'ouverture.</div>`;
+  const vieux = b.date !== aujourdhui();
+  html += `<div class="briefing-tete">
+      <div class="briefing-meteo grand">${esc(b.meteo)}</div>
+      <div><div class="etiquette">Briefing · ${esc(dateFr(b.date))} · ${esc(heureH(b.heure))}</div>
+        <h1 class="titre-page briefing-titre">${esc(b.meteo_txt)}</h1></div>
+    </div>
+    ${vieux ? `<p class="orange petit">C'est le dernier briefing préparé. Le prochain arrive le prochain jour de bourse, vers 8 h 30.</p>` : ""}
+    <div class="briefing-barre"><div></div></div>
+    <div class="btn-groupe" style="margin:0 0 14px"><button class="btn btn-petit" data-action="briefing-ecouter">${parleEnCours ? "⏹ Arrêter" : "🔊 Écouter (30 s)"}</button></div>
+    <div class="carte"><div class="etiquette">⚡ L'essentiel</div>
+      ${(b.points || []).map((p, i) => `<div class="briefing-point" style="--i:${i}"><span>${esc(p.ico)}</span><p>${esc(p.texte)}</p></div>`).join("")}</div>`;
+  if (b.monde?.length) {
+    html += `<div class="carte"><div class="etiquette">🌍 Les marchés du monde</div><div class="briefing-grille">
+      ${b.monde.map((m) => `<div class="briefing-indice"><div class="petit">${esc(m.ico)} ${esc(m.nom)}</div><div class="petit gris">${esc(m.info || "")}</div>
+        <div class="chiffre">${nb(m.prix, m.prix > 100 ? 0 : m.prix > 10 ? 2 : 4)}</div><div class="chiffre ${coul(m.var)}">${pct(m.var)}</div></div>`).join("")}
+    </div><p class="petit gris" style="margin:10px 0 0">New York ferme à 22 h (heure de Paris), Tokyo à 7 h 30 : c'est la « nuit » des marchés avant l'ouverture de Paris.</p></div>`;
+  }
+  if (b.agenda?.length) {
+    html += `<div class="carte"><div class="etiquette">📅 Aujourd'hui</div>${b.agenda.map((e) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(e.sym)}"><div><div class="nom">${esc(e.ico || "📅")} ${esc(e.nom)}</div><div class="petit gris">${esc(e.texte)}</div></div><span class="petit gris">›</span></div>`).join("")}</div>`;
+  }
+  if (b.actus?.length) {
+    html += `<div class="carte"><div class="etiquette">📰 L'actu à connaître</div>${b.actus.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#actu/${esc(a.id)}"><div><div class="nom">${esc(a.titre)}</div><div class="petit gris">${esc(a.source || "")}</div></div><span class="petit lime">💡 ›</span></div>`).join("")}</div>`;
+  }
+  if (b.alertes?.length) {
+    html += `<div class="carte"><div class="etiquette">🤖 Ce que le robot a vu</div>${b.alertes.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}"><div><div class="nom">${a.type === "achat" ? (a.attention ? "⚠️" : "🟢") : "🟡"} ${esc(a.nom)}</div><div class="petit gris">${esc(dateFr(a.date))} · ${a.type === "achat" ? "achat possible" : "gros mouvement"}</div></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>`).join("")}</div>`;
+  }
+  if (b.favoris?.length) {
+    html += `<div class="carte"><div class="etiquette">⭐ Tes actions suivies</div>${b.favoris.map((f) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(f.s)}"><div><div class="nom">${esc(f.n)}</div><div class="petit gris">${nb(f.prix)} ${dev(f.s)}</div></div><span class="chiffre ${coul(f.var)}">${pct(f.var)}</span></div>`).join("")}</div>`;
+  }
+  html += `<p class="petit gris centre">Ce briefing résume des chiffres publics. Ce n'est pas un conseil : c'est toi qui décides.</p>`;
+  return html;
+};
+let parleEnCours = false;
+function ecouterBriefing() {
+  if (!("speechSynthesis" in window)) { toast("Ton appareil ne sait pas lire à voix haute."); return; }
+  if (parleEnCours) { speechSynthesis.cancel(); parleEnCours = false; rendre(); return; }
+  const b = D.briefing;
+  if (!b) return;
+  const texte = [b.meteo_txt + ".", ...(b.points || []).map((p) => p.texte)].join(" ").replace(/\+/g, "plus ").replace(/−|-(?=\d)/g, "moins ").replace(/%/g, " pour cent");
+  const u = new SpeechSynthesisUtterance(texte);
+  u.lang = "fr-FR"; u.rate = 1.05;
+  const voix = speechSynthesis.getVoices().find((v) => v.lang?.startsWith("fr"));
+  if (voix) u.voice = voix;
+  u.onend = u.onerror = () => { parleEnCours = false; rendre(); };
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+  parleEnCours = true; rendre();
+}
 
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {
@@ -1182,7 +1259,7 @@ PAGES.reglages = () => {
     ${carteThemes()}
     <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
       <div class="separateur"></div>
-      ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Brief du matin (vers 9 h 05)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+      ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
     </div>
     <div class="carte"><h3>🤖 Le robot</h3>
       <div class="ligne"><span class="gris">Dernière analyse</span><span>${ilYa(D.etat?.derniere)}</span></div>

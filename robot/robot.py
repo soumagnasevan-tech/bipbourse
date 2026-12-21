@@ -10,7 +10,7 @@ Robot d'ANALYSE seulement : il n'achète RIEN avec de l'argent réel.
   3. range tout dans Firebase, pour l'appli sur ton iPhone et ton PC ;
   4. t'envoie une notification (iPhone, et Telegram si tu l'as réglé) ;
   5. fait jouer son portefeuille fictif (« le robot joue aussi ») ;
-  6. le matin, envoie le brief de 9 h.
+  6. le matin, avant l'ouverture, prépare le briefing de 30 secondes.
 
 Les clés ne sont jamais dans ce fichier : elles viennent des « secrets » de GitHub
 (FIREBASE_CLE, et TELEGRAM_TOKEN / TELEGRAM_CHAT_ID si tu les as ajoutés).
@@ -18,7 +18,8 @@ Les clés ne sont jamais dans ce fichier : elles viennent des « secrets » de G
 Usage :
   python robot/robot.py            (respecte les horaires de bourse)
   python robot/robot.py --force    (tourne tout de suite, quelle que soit l'heure)
-  python robot/robot.py --brief    (envoie le brief maintenant, pour tester)
+  python robot/robot.py --brief    (envoie le briefing maintenant, pour tester)
+  python robot/robot.py --essai    (lit tout, n'écrit rien, n'envoie rien : pour vérifier)
 """
 import datetime as dt
 import hashlib
@@ -287,16 +288,167 @@ def marche_du_jour(analyses, aujourdhui):
             "nb_baisse": sum(1 for a in fr if a["var"] < 0)}
 
 
+# ------------------------------------------------------------------ briefing du matin
+MONDE = [
+    ("^GSPC", "S&P 500", "🇺🇸", "New York"),
+    ("^IXIC", "Nasdaq", "🇺🇸", "tech US"),
+    ("^N225", "Nikkei", "🇯🇵", "Tokyo"),
+    ("^FCHI", "CAC 40", "🇫🇷", "Paris"),
+    ("EURUSD=X", "Euro / dollar", "💶", "change"),
+    ("BZ=F", "Pétrole", "🛢️", "Brent"),
+    ("GC=F", "Or", "🥇", "valeur refuge"),
+]
+JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+
+def quand(date_iso, aujourdhui):
+    """« hier », « vendredi », « aujourd'hui »… pour une date de séance."""
+    if not date_iso:
+        return "à la dernière séance"
+    d, a = dt.date.fromisoformat(date_iso), dt.date.fromisoformat(aujourdhui)
+    if d == a:
+        return "aujourd'hui"
+    if (a - d).days == 1:
+        return "hier"
+    if (a - d).days < 7:
+        return JOURS[d.weekday()]
+    return f"le {d.day}/{d.month}"
+
+
+def lire_monde():
+    def un(x):
+        sym, nom, ico, info = x
+        pts, meta = lire_yahoo(sym, plage="5d", intervalle="1d")
+        if not pts or len(pts) < 2:
+            return None
+        prix = (meta or {}).get("regularMarketPrice") or pts[-1][1]
+        veille = pts[-2][1]
+        date = dt.datetime.fromtimestamp(pts[-1][0], PARIS).date().isoformat()
+        return {"s": sym, "nom": nom, "ico": ico, "info": info, "prix": arrondi(prix, 4),
+                "var": arrondi((prix - veille) / veille * 100, 2), "date": date}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return [m for m in pool.map(un, MONDE) if m]
+
+
+def evol(v, passe=False):
+    """« monte (+0,6 %) », « a fini en baisse (−0,4 %) », « est stable »…"""
+    if v is None or abs(v) < 0.15:
+        return "a fini stable" if passe else "est stable"
+    mot = ("a fini en hausse" if v > 0 else "a fini en baisse") if passe else ("monte" if v > 0 else "recule")
+    return f"{mot} ({fmt_pct(v)})"
+
+
+def faire_briefing(db, profil, donnees, monde, alertes_recentes, aujourdhui):
+    """Briefing de 30 secondes pour un profil : marchés, robot, actions suivies.
+    Renvoie le document à ranger dans briefing/{profil}."""
+    m = {x["s"]: x for x in monde}
+    points = []
+    # 1. cette nuit dans le monde
+    us, jp = m.get("^GSPC"), m.get("^N225")
+    bouts = []
+    if us:
+        bouts.append(f"Wall Street {evol(us['var'], True)} {quand(us['date'], aujourdhui)} soir")
+    if jp:
+        bouts.append(f"Tokyo {evol(jp['var'])} ce matin" if jp["date"] == aujourdhui
+                     else f"Tokyo {evol(jp['var'], True)} {quand(jp['date'], aujourdhui)}")
+    if bouts:
+        points.append({"ico": "🌍", "texte": " et ".join(bouts) + "."})
+    moy = [x["var"] for x in (us, jp, m.get("^IXIC")) if x and x.get("var") is not None]
+    humeur = sum(moy) / len(moy) if moy else 0
+    meteo = "☀️" if humeur >= 0.4 else "🌤️" if humeur >= 0 else "⛅" if humeur >= -0.6 else "🌧️"
+    meteo_txt = ("Ambiance plutôt positive avant l'ouverture" if humeur >= 0.4
+                 else "Ambiance calme avant l'ouverture" if humeur >= -0.6
+                 else "Ambiance tendue avant l'ouverture")
+    # 2. Paris
+    cac = m.get("^FCHI")
+    if cac:
+        if cac["date"] == aujourdhui:
+            points.append({"ico": "🇫🇷", "texte": f"Le CAC 40 {evol(cac['var'])} ce matin, à {fmt_nb(cac['prix'], 0)} points."})
+        else:
+            points.append({"ico": "🇫🇷", "texte": f"Le CAC 40 a fini {quand(cac['date'], aujourdhui)} à "
+                           f"{fmt_nb(cac['prix'], 0)} points ({fmt_pct(cac['var'])})."})
+    # 3. le robot
+    if alertes_recentes:
+        der = max(a["date"] for a in alertes_recentes)
+        achats = [a for a in alertes_recentes if a["date"] == der and a.get("type") == "achat"]
+        if achats:
+            noms = ", ".join(a["nom"] for a in achats[:3]) + (" …" if len(achats) > 3 else "")
+            points.append({"ico": "🤖", "texte": f"Le robot a repéré {len(achats)} achat{'s' if len(achats) > 1 else ''} "
+                           f"possible{'s' if len(achats) > 1 else ''} {quand(der, aujourdhui)} : {noms}."})
+        else:
+            points.append({"ico": "🤖", "texte": f"Pas de signal d'achat {quand(der, aujourdhui)} : le robot attend une vraie occasion."})
+    # 4. tes actions suivies
+    fav = donnees.get("favoris", [])
+    if fav:
+        top = max(fav, key=lambda f: abs(f["var"]))
+        if abs(top["var"]) >= 1:
+            points.append({"ico": "⭐", "texte": f"Dans tes actions suivies, {top['n']} a le plus bougé "
+                           f"{quand(top.get('date'), aujourdhui)} ({fmt_pct(top['var'])})."})
+        else:
+            points.append({"ico": "⭐", "texte": "Tes actions suivies ont peu bougé : rien d'inquiétant."})
+    # 5. pétrole, dollar
+    pe, eu = m.get("BZ=F"), m.get("EURUSD=X")
+    if pe and abs(pe["var"]) >= 1.5:
+        points.append({"ico": "🛢️", "texte": f"Le pétrole {evol(pe['var'])} : "
+                       + ("bon pour TotalEnergies, moins pour les compagnies aériennes." if pe["var"] > 0
+                          else "moins bon pour TotalEnergies, plutôt bon pour les compagnies aériennes.")})
+    if eu and abs(eu["var"]) >= 0.6:
+        points.append({"ico": "💶", "texte": f"L'euro {evol(eu['var'])} face au dollar : "
+                       + ("les entreprises qui vendent beaucoup aux États-Unis y perdent un peu." if eu["var"] > 0
+                          else "bon pour les entreprises qui vendent beaucoup aux États-Unis.")})
+    for x in donnees.get("en_plus", []):
+        points.append(x)
+    return {"date": aujourdhui, "heure": maintenant().strftime("%H:%M"), "meteo": meteo, "meteo_txt": meteo_txt,
+            "monde": monde, "points": points[:7], "alertes": [
+                {"sym": a["sym"], "nom": a["nom"], "type": a.get("type"), "var": a.get("var"),
+                 "attention": a.get("attention", False), "date": a["date"]}
+                for a in sorted(alertes_recentes, key=lambda a: a["date"], reverse=True)[:6]],
+            "favoris": sorted(fav, key=lambda f: -abs(f["var"]))[:6],
+            "agenda": donnees.get("agenda", []), "actus": donnees.get("actus", [])}
+
+
+def briefings(db, profils, prefs, aujourdhui, essai=False):
+    """Prépare et envoie le briefing du matin de chaque profil."""
+    from firebase_admin import firestore
+    monde = lire_monde()
+    depuis = (dt.date.fromisoformat(aujourdhui) - dt.timedelta(days=5)).isoformat()
+    alertes = [d.to_dict() for d in db.collection("alertes").where("date", ">=", depuis).stream()]
+    alertes = [a for a in alertes if a.get("date") and a["date"] < aujourdhui]
+    resultat = {}
+    for pid, p in (profils or {"moi": {}}).items():
+        fav = []
+        for f in (p.get("favoris") or [])[:40]:
+            c = db.collection("cours").document(f["s"].replace("/", "_")).get()
+            c = c.to_dict() if c.exists else {}
+            if c.get("prix") is not None and c.get("var") is not None:
+                fav.append({"s": f["s"], "n": f.get("n") or f["s"], "prix": c["prix"], "var": round(c["var"], 2),
+                            "date": c.get("date")})
+        b = faire_briefing(db, pid, {"favoris": fav}, monde, alertes, aujourdhui)
+        resultat[pid] = b
+        if essai:
+            print(json.dumps(b, ensure_ascii=False, indent=1))
+            continue
+        b["maj"] = firestore.SERVER_TIMESTAMP
+        db.collection("briefing").document(pid).set(b)
+        texte = " ".join(x["texte"] for x in b["points"][:2])
+        envoyer_push(db, f"{b['meteo']} Ton briefing du matin", texte, "#briefing", "brief", prefs, profil=pid)
+        if pid == "moi":
+            envoyer_telegram(f"{b['meteo']} Briefing du matin\n" + "\n".join("• " + x["texte"] for x in b["points"]))
+    return resultat
+
+
 # ------------------------------------------------------------------ principal
 def main():
     force = "--force" in sys.argv
     test_brief = "--brief" in sys.argv
+    essai = "--essai" in sys.argv   # lit tout, n'écrit rien, n'envoie rien : affiche ce qu'il ferait
     now = maintenant()
     h = now.hour + now.minute / 60
     semaine = now.weekday() < 5
     seance = semaine and 8.9 <= h <= 17.9
     soir_usa = semaine and 21.5 <= h <= 23.0
-    if not (force or test_brief or seance or soir_usa):
+    avant_ouverture = semaine and 7.75 <= h < 8.9
+    if not (force or test_brief or essai or seance or soir_usa or avant_ouverture):
         print(f"{now:%A %H:%M} à Paris : bourse fermée, le robot se repose.")
         return
 
@@ -310,6 +462,23 @@ def main():
     reglages = {**REGLAGES_DEFAUT, **{k: moi[k] for k in REGLAGES_DEFAUT if k in moi}}
     prefs = {pid: {**NOTIF_DEFAUT, **(p.get("notif") or {})} for pid, p in profils.items()}
     aujourdhui = now.date().isoformat()
+    etat_ref = db.collection("etat").document("robot")
+    etat = etat_ref.get()
+    etat = etat.to_dict() if etat.exists else {}
+
+    if essai:
+        print("MODE ESSAI : rien n'est écrit ni envoyé.")
+        briefings(db, profils, prefs, aujourdhui, essai=True)
+        return
+    # Avant 9 h : seulement le briefing du matin (une fois par jour)
+    if avant_ouverture and not (force or test_brief):
+        if etat.get("briefing_date") != aujourdhui:
+            briefings(db, profils, prefs, aujourdhui)
+            etat_ref.set({"briefing_date": aujourdhui, "briefing_ts": firestore.SERVER_TIMESTAMP}, merge=True)
+            print("Briefing du matin envoyé.")
+        else:
+            print("Briefing déjà envoyé ce matin.")
+        return
 
     # Liste à analyser : univers + favoris
     liste = list(UNIVERS)
@@ -400,7 +569,7 @@ def main():
         envoyer_telegram(f"{titre}\n{noms}{plus}")
 
     # 4. Le robot joue aussi
-    robot = portefeuille_robot(db, reglages, analyses, achats, aujourdhui)
+    portefeuille_robot(db, reglages, analyses, achats, aujourdhui)
 
     # 5. Marché du jour
     marche = None
@@ -409,32 +578,12 @@ def main():
         marche["maj"] = firestore.SERVER_TIMESTAMP
         db.collection("marche").document("jour").set(marche)
 
-    # 6. Brief du matin (une fois par jour de bourse, au premier passage après 9 h)
-    etat_ref = db.collection("etat").document("robot")
-    etat = etat_ref.get()
-    etat = etat.to_dict() if etat.exists else {}
-    if test_brief or (seance and h >= 9.0 and etat.get("brief_date") != aujourdhui):
-        prix_de = lambda s: (analyses.get(s) or {}).get("prix")
-        v_rob = valeur_portefeuille(robot, prix_de)
-        hier = (now - dt.timedelta(days=4)).date().isoformat()
-        recentes = [d.to_dict() for d in db.collection("alertes").where("date", ">=", hier).stream()]
-        nb_achat = sum(1 for r in recentes if r.get("type") == "achat")
-        bouts = []
-        if marche and marche.get("cac"):
-            bouts.append(f"CAC 40 {fmt_nb(marche['cac']['prix'], 0)} pts ({fmt_pct(marche['cac']['var'])})")
-        bouts.append(f"{nb_achat} alerte{'s' if nb_achat > 1 else ''} d'achat ces derniers jours")
-        texte = " · ".join(bouts)
-        for pid in (profils or {"moi": {}}):
-            tr = db.collection("entrainement").document(pid).get()
-            v_p = valeur_portefeuille(tr.to_dict() if tr.exists else None, prix_de)
-            perso = texte + (f" · toi {fmt_nb(v_p)} € · robot {fmt_nb(v_rob)} €"
-                             if v_p is not None and v_rob is not None else "")
-            envoyer_push(db, "☀️ Brief du matin", perso, "#marche", "brief", prefs, profil=pid)
-            if pid == "moi":
-                envoyer_telegram(f"☀️ Brief du matin\n{perso}")
-        etat["brief_date"] = aujourdhui
-        etat["brief"] = texte
-        print("Brief envoyé : " + texte)
+    # 6. Briefing du matin (s'il n'est pas parti avant 9 h, par exemple si GitHub était en retard)
+    if test_brief or (seance and etat.get("briefing_date") != aujourdhui):
+        briefings(db, profils, prefs, aujourdhui)
+        etat["briefing_date"] = aujourdhui
+        etat["briefing_ts"] = firestore.SERVER_TIMESTAMP
+        print("Briefing du matin envoyé.")
 
     etat.update(derniere=firestore.SERVER_TIMESTAMP, lisibles=len(ok), total=len(res),
                 nouvelles=len(nouvelles))

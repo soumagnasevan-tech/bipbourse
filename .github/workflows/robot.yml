@@ -2,15 +2,16 @@ name: Robot BipBourse
 
 # Le robot tourne tout seul sur les ordinateurs de GitHub.
 # Les horaires sont en heure UTC : le robot vérifie lui-même l'heure de Paris
-# et ne travaille que pendant la séance (9 h – 17 h 45) et le soir pour les actions USA.
+# et ne travaille que le matin (briefing), pendant la séance (9 h – 17 h 45) et le soir pour les actions USA.
 on:
   schedule:
-    - cron: "5,35 7-16 * * 1-5"   # toutes les 30 minutes en journée
+    - cron: "35 6 * * 1-5"        # briefing du matin en heure d'été (8 h 35 à Paris)
+    - cron: "5,35 7-16 * * 1-5"   # briefing (8 h 05 / 8 h 35 l'hiver) puis toutes les 30 minutes
     - cron: "20 20,21 * * 1-5"    # le soir, après la clôture de Wall Street
   workflow_dispatch:               # bouton « Run workflow » pour le lancer à la main
     inputs:
       mode:
-        description: "normal, force (tout de suite) ou brief (tester le brief)"
+        description: "normal, force (tout de suite), brief (tester le briefing) ou essai (lit tout, n'écrit rien)"
         default: force
 
 concurrency:
@@ -38,4 +39,5 @@ jobs:
           MODE="${{ github.event.inputs.mode }}"
           if [ "$MODE" = "force" ]; then python robot/robot.py --force
           elif [ "$MODE" = "brief" ]; then python robot/robot.py --force --brief
+          elif [ "$MODE" = "essai" ]; then python robot/robot.py --essai
           else python robot/robot.py; fi
