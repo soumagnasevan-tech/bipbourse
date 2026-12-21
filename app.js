@@ -33,7 +33,7 @@ const PROFILS = {
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
 const VERSION_APPLI = 16;
-const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true };
+const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true, calendrier: true };
 const SEUIL_FAVORI = 3;
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -166,6 +166,7 @@ function demarrerDonnees() {
     majCloche();
     rafraichir();
   });
+  ecoute(doc(db, "calendrier", "prochains"), (s) => { D.calendrier = s.data() || null; rafraichir(); });
   ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
@@ -283,6 +284,8 @@ document.addEventListener("click", async (e) => {
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
     else if (a === "briefing-ecouter") ecouterBriefing();
     else if (a === "seuil-favori") fenetreSeuil(v);
+    else if (a === "cal-tout") { etatUI.calTout = v === "1"; rendre(); }
+    else if (a === "evt") fenetreEvt(v, el.dataset.s, el.dataset.n, el.dataset.d);
     else if (a === "choisir-seuil") await choisirSeuil(v, Number(el.dataset.seuil));
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
@@ -433,6 +436,7 @@ PAGES.accueil = () => {
       <div class="duel-barre"><div style="width:${Math.max(4, Math.min(96, partMoi))}%"></div></div></a>`;
   }
 
+  html += carteAgendaAccueil();
   // dernières alertes
   const dernieres = D.alertes.slice(0, 3);
   html += `<div class="carte"><div class="ligne"><h3 style="margin:0">Dernières alertes</h3><a class="petit" href="#alertes">Tout voir ›</a></div>
@@ -547,6 +551,84 @@ PAGES.bips = () => {
   return html;
 };
 
+// ================================================================ Calendrier des événements
+const EVT = {
+  resultats: ["📊", "Résultats", "L'entreprise publie ses comptes : combien elle a vendu et gagné. Si c'est mieux ou moins bien que prévu, l'action peut bouger fort (5 %, 10 %, parfois plus) le jour même. Beaucoup d'investisseurs évitent d'acheter juste avant."],
+  detachement: ["💶", "Dividende détaché", "C'est le jour où le dividende « sort » de l'action : le prix baisse d'environ le montant du dividende à l'ouverture. Ce n'est pas une mauvaise nouvelle, c'est mécanique. Pour toucher le dividende, il faut avoir l'action la veille au soir."],
+  paiement: ["💰", "Dividende versé", "L'argent du dividende arrive sur le compte des actionnaires. Le prix de l'action ne bouge pas pour ça (la baisse a eu lieu le jour du détachement)."],
+  bce: ["🏦", "Taux de la BCE", "La Banque centrale européenne décide de ses taux d'intérêt. S'ils baissent, emprunter coûte moins cher : c'est souvent bon pour la Bourse. S'ils montent, c'est l'inverse. Les banques sont les plus touchées."],
+  fed: ["🏦", "Taux de la Fed", "La banque centrale américaine décide de ses taux. Wall Street réagit le soir même (vers 20 h à Paris), et Paris le lendemain matin."],
+};
+function mesSymboles() {
+  const s = new Set((D.moi.favoris || []).map((f) => f.s));
+  (D.entrMoi?.positions || []).forEach((p) => s.add(p.sym));
+  return s;
+}
+function evenementsCal(tout = false) {
+  const ev = D.calendrier?.evenements || [];
+  const auj = aujourdhui();
+  const mes = mesSymboles();
+  return ev.filter((e) => e.date >= auj && (tout || mes.has(e.sym) || !e.sym));
+}
+const dansJours = (iso) => Math.round((new Date(iso + "T12:00:00") - new Date(aujourdhui() + "T12:00:00")) / 864e5);
+function quandEvt(iso) {
+  const n = dansJours(iso);
+  return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : `dans ${n} j`;
+}
+function ligneEvt(e) {
+  const [ico, nom] = EVT[e.type] || ["📅", e.type];
+  const mes = mesSymboles().has(e.sym);
+  const montant = e.montant ? ` · ${nb(e.montant)} ${dev(e.sym)} par action` : "";
+  return `<div class="liste-ligne evt ${mes ? "mien" : ""}" data-action="evt" data-v="${esc(e.type)}" data-s="${esc(e.sym)}" data-n="${esc(e.nom)}" data-d="${esc(e.date)}">
+    <div class="evt-ico">${ico}</div>
+    <div style="flex:1;min-width:0"><div class="nom">${esc(e.nom)}${mes ? ' <span class="lime">★</span>' : ""}</div><div class="petit gris">${esc(nom)}${e.estime ? " (date estimée)" : ""}${montant}</div></div>
+    <span class="pastille ${dansJours(e.date) <= 1 ? "orange" : ""}">${quandEvt(e.date)}</span></div>`;
+}
+function ongletsInfos(actif) {
+  const o = [["marche", "📈 Marché"], ["calendrier", "📅 Calendrier"], ["actu", "📰 Actu"]];
+  return `<div class="onglets-infos">${o.map(([k, t]) => `<a href="#${k}" class="${actif === k ? "actif" : ""}">${t}</a>`).join("")}</div>`;
+}
+PAGES.calendrier = () => {
+  const tout = etatUI.calTout;
+  let html = ongletsInfos("calendrier") + `<h1 class="titre-page">Calendrier</h1><p class="sous-titre">Les rendez-vous qui font bouger les actions : résultats, dividendes, banques centrales.</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      <button class="btn btn-petit ${!tout ? "actif" : ""}" data-action="cal-tout" data-v="0">⭐ Mes actions</button>
+      <button class="btn btn-petit ${tout ? "actif" : ""}" data-action="cal-tout" data-v="1">Toutes les actions</button></div>`;
+  if (!D.calendrier) return html + `<div class="carte vide">Le calendrier n'est pas encore prêt.<br>Le robot le prépare chaque jour de bourse vers 8 h 30.</div>`;
+  const ev = evenementsCal(tout).filter((e) => dansJours(e.date) <= (tout ? 45 : 90));
+  if (!ev.length) return html + `<div class="carte vide">Aucun rendez-vous connu pour tes actions dans les 3 prochains mois.<br><button class="btn btn-petit" data-action="cal-tout" data-v="1" style="margin-top:10px">Voir toutes les actions</button></div>`;
+  // regrouper par semaine
+  const titreSemaine = (iso) => {
+    const n = dansJours(iso), j = (new Date(aujourdhui() + "T12:00:00").getDay() + 6) % 7;
+    if (n < 7 - j) return "Cette semaine";
+    if (n < 14 - j) return "Semaine prochaine";
+    return new Date(iso + "T12:00:00").toLocaleDateString("fr-FR", { month: "long", year: "numeric" }).replace(/^./, (c) => c.toUpperCase());
+  };
+  let groupe = null, jour = null;
+  html += ev.map((e) => {
+    let tete = "";
+    const g = titreSemaine(e.date);
+    if (g !== groupe) { tete += `${groupe ? "</div>" : ""}<div class="etiquette" style="margin:18px 0 8px">${esc(g)}</div><div class="carte">`; groupe = g; jour = null; }
+    if (e.date !== jour) { tete += `<div class="evt-jour">${esc(dateFr(e.date))}</div>`; jour = e.date; }
+    return tete + ligneEvt(e);
+  }).join("") + "</div>";
+  html += `<p class="petit gris">Dates publiées par les entreprises (via Yahoo Finance) : elles peuvent encore changer. Mis à jour ${ilYa(D.calendrier.maj)}.</p>`;
+  return html;
+};
+function fenetreEvt(type, sym, nom, date) {
+  const [ico, titre, texte] = EVT[type] || ["📅", "Événement", ""];
+  ouvrirFenetre(`<h3>${ico} ${esc(titre)} · ${esc(nom)}</h3>
+    <p class="petit gris">${esc(dateFr(date))} (${quandEvt(date)})</p>
+    <p class="explique-phrase">${esc(texte)}</p>
+    ${type === "resultats" ? `<div class="explique-point"><span>🤖</span><div>Le robot de ta stratégie ne tient pas compte des résultats. Si une alerte d'achat tombe juste avant, prudence : la réaction peut être violente dans les deux sens.</div></div>` : ""}
+    <div class="btn-groupe">${sym ? `<button class="btn" data-action="ouvrir" data-v="#fiche/${esc(sym)}" data-fermer>📈 Voir la fiche</button>` : ""}<button class="btn btn-lime" data-fermer>J'ai compris</button></div>`);
+}
+function carteAgendaAccueil() {
+  const ev = evenementsCal(false).filter((e) => dansJours(e.date) <= 7);
+  if (!ev.length) return "";
+  return `<div class="carte"><div class="ligne"><h3 style="margin:0">📅 Cette semaine</h3><a class="petit" href="#calendrier">Calendrier ›</a></div>${ev.slice(0, 4).map(ligneEvt).join("")}</div>`;
+}
+
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {
   const f = etatUI.filtre;
@@ -648,7 +730,7 @@ function fenetreExplication(cle) {
 // ================================================================ PAGE : Marché du jour
 PAGES.marche = () => {
   const m = D.marche;
-  let html = `<h1 class="titre-page">Marché du jour</h1><p class="sous-titre">Bourse de Paris · mis à jour ${ilYa(m?.maj)} · cours avec ~15 min de retard</p>`;
+  let html = ongletsInfos("marche") + `<h1 class="titre-page">Marché du jour</h1><p class="sous-titre">Bourse de Paris · mis à jour ${ilYa(m?.maj)} · cours avec ~15 min de retard</p>`;
   if (!m) return html + `<div class="carte vide">Pas encore de données. Le robot les ajoutera à son prochain passage pendant la séance.</div>`;
   const c = m.cac;
   if (c) {
@@ -758,7 +840,7 @@ PAGES.fiche = (sym) => {
     <div class="btn-groupe" style="margin-bottom:14px">
       <button class="btn ${suivie ? "actif" : ""}" data-action="suivre" data-v="${esc(sym)}" data-n="${esc(nom)}">${suivie ? "★ Suivie" : "☆ Suivre"}</button>
       <button class="btn btn-lime" data-action="acheter" data-v="${esc(sym)}" data-n="${esc(nom)}">🛒 Acheter en fictif</button>
-    </div>${carteResume(sym, nom)}`;
+    </div>${carteResume(sym, nom)}${(() => { const ev = (D.calendrier?.evenements || []).filter((e) => e.sym === sym && e.date >= aujourdhui()); return ev.length ? `<div class="carte"><div class="etiquette">📅 Prochains rendez-vous</div>${ev.slice(0, 3).map(ligneEvt).join("")}</div>` : ""; })()}`;
   if (!c) return html + `<div class="carte vide">Chargement…</div>`;
   if (c.manquant || c.erreur || c.prix == null) return html + `<div class="carte vide">Pas encore de données pour cette action.<br>Le robot les ajoutera à son prochain passage si tu la suis.</div>`;
   const d = c.devise || dev(sym);
@@ -1325,7 +1407,7 @@ function bandeauPleinEcran() {
     <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
 }
 const etapeNotif = (ok, texte, aide) => `<div class="etape-notif ${ok ? "ok" : ""}"><span>${ok ? "✅" : "○"}</span><div>${esc(texte)}${aide ? `<div class="petit gris">${esc(aide)}</div>` : ""}</div></div>`;
-const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
+const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["calendrier", "📅 Résultats et dividendes de mes actions (le matin)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };
