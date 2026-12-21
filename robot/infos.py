@@ -124,13 +124,13 @@ def sans_accents(t):
 
 # thème : mots-clés (sans accents, minuscules). L'ordre compte : le premier thème trouvé gagne.
 THEMES = [
+    ("dividende", ["dividende", "rachat d'actions", "rachats d'actions", "rachete et annule", "propres actions"]),
     ("previsions", ["prevision", "objectif annuel", "objectifs annuels", "avertissement", "releve ses objectifs",
                     "abaisse ses objectifs", "guidance", "perspectives"]),
     ("recommandation", ["recommandation", "objectif de cours", "relevee a l'achat", "releve a l'achat",
                         "degrade", "rehausse", "a l'achat", "a la vente", "surperformance", "sous-performance"]),
     ("resultats", ["resultat", "benefice", "chiffre d'affaires", "ventes", "trimestre", "semestre", "perte nette",
-                   "marge"]),
-    ("dividende", ["dividende", "rachat d'actions", "rachats d'actions"]),
+                   "marge", "deprecie", "depreciation"]),
     ("acquisition", ["acquisition", "rachete", "rachat de", "fusion", "opa ", "offre publique", "cession",
                      "cede ", "s'empare"]),
     ("contrat", ["contrat", "commande", "remporte", "decroche"]),
@@ -227,7 +227,7 @@ def lire_actus(suivies, univers):
     for sym_req, lot in lots:
         for a in lot:
             cle = sans_accents(a["titre"])[:80]
-            if not a["titre"] or cle in vues:
+            if not a["titre"] or cle in vues or re.search(r"\b(CALL|PUT|TURBO)\b|Cotation", a["titre"]):
                 continue
             vues.add(cle)
             theme = theme_de(a["titre"])
@@ -241,4 +241,11 @@ def lire_actus(suivies, univers):
             actus.append({**a, "id": hashlib.md5(cle.encode()).hexdigest()[:10], "theme": theme,
                           "sens": sens_de(a["titre"], theme), "syms": syms[:5], "score": round(score, 2)})
     actus.sort(key=lambda a: -a["score"])
-    return actus[:40]
+    # pas plus de 2 nouvelles sur le même sujet (même action, même thème) : évite les doublons d'une même info
+    par_sujet, garde = {}, []
+    for a in actus:
+        sujet = (a["syms"][0] if a["syms"] else "", a["theme"])
+        par_sujet[sujet] = par_sujet.get(sujet, 0) + 1
+        if par_sujet[sujet] <= 2 or sujet == ("", "autre"):
+            garde.append(a)
+    return garde[:40]

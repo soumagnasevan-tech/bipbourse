@@ -32,8 +32,8 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 16;
-const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true, calendrier: true };
+const VERSION_APPLI = 17;
+const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true, calendrier: true, actu: true };
 const SEUIL_FAVORI = 3;
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
@@ -166,6 +166,7 @@ function demarrerDonnees() {
     majCloche();
     rafraichir();
   });
+  ecoute(doc(db, "actus", "jour"), (s) => { D.actus = s.data() || null; rafraichir(); });
   ecoute(doc(db, "calendrier", "prochains"), (s) => { D.calendrier = s.data() || null; rafraichir(); });
   ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
@@ -285,6 +286,7 @@ document.addEventListener("click", async (e) => {
     else if (a === "briefing-ecouter") ecouterBriefing();
     else if (a === "seuil-favori") fenetreSeuil(v);
     else if (a === "cal-tout") { etatUI.calTout = v === "1"; rendre(); }
+    else if (a === "actu-filtre") { etatUI.actuMiennes = v === "1"; rendre(); }
     else if (a === "evt") fenetreEvt(v, el.dataset.s, el.dataset.n, el.dataset.d);
     else if (a === "choisir-seuil") await choisirSeuil(v, Number(el.dataset.seuil));
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
@@ -437,6 +439,8 @@ PAGES.accueil = () => {
   }
 
   html += carteAgendaAccueil();
+  const actuMoi = actusFiltrees(true).slice(0, 2);
+  if (actuMoi.length) html += `<div class="carte"><div class="ligne"><h3 style="margin:0">📰 L'actu de tes actions</h3><a class="petit" href="#actu">Tout voir ›</a></div>${actuMoi.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#actu/${esc(a.id)}"><div><div class="nom actu-mini">${esc(a.titre)}</div><div class="petit gris">${esc((THEMES_ACTU[a.theme] || THEMES_ACTU.autre)[0])} ${esc(a.source || "")}</div></div><span class="petit lime">💡</span></div>`).join("")}</div>`;
   // dernières alertes
   const dernieres = D.alertes.slice(0, 3);
   html += `<div class="carte"><div class="ligne"><h3 style="margin:0">Dernières alertes</h3><a class="petit" href="#alertes">Tout voir ›</a></div>
@@ -627,6 +631,116 @@ function carteAgendaAccueil() {
   const ev = evenementsCal(false).filter((e) => dansJours(e.date) <= 7);
   if (!ev.length) return "";
   return `<div class="carte"><div class="ligne"><h3 style="margin:0">📅 Cette semaine</h3><a class="petit" href="#calendrier">Calendrier ›</a></div>${ev.slice(0, 4).map(ligneEvt).join("")}</div>`;
+}
+
+// ================================================================ Explique-moi l'actu
+// [icône, nom du thème, ce que ça veut dire, effet si bonne nouvelle, effet si mauvaise, effet si on ne sait pas]
+const THEMES_ACTU = {
+  resultats: ["📊", "Résultats", "L'entreprise a publié ses comptes : combien elle a vendu et combien elle a gagné.", "Des chiffres meilleurs que prévu font souvent monter l'action.", "Des chiffres décevants font souvent baisser l'action, parfois fort.", "Ce qui compte, ce n'est pas le chiffre lui-même mais la comparaison avec ce que les analystes attendaient."],
+  previsions: ["🔮", "Prévisions", "L'entreprise a changé ce qu'elle pense gagner dans les mois qui viennent.", "Relever ses objectifs est un signal de confiance : l'action monte souvent.", "Baisser ses objectifs (un « avertissement ») fait presque toujours chuter l'action.", "La Bourse regarde l'avenir : les prévisions comptent souvent plus que les résultats passés."],
+  recommandation: ["🧐", "Avis d'analyste", "Une banque ou un bureau d'analyse donne son avis sur l'action (acheter, garder, vendre) et un « objectif de cours ».", "Un avis plus positif peut faire monter l'action, surtout le jour même.", "Un avis plus négatif peut faire baisser l'action, surtout le jour même.", "C'est un avis, pas une vérité : l'effet dure rarement longtemps."],
+  dividende: ["💶", "Dividende", "L'entreprise reverse une partie de ses bénéfices aux actionnaires (dividende) ou rachète ses propres actions.", "Un dividende en hausse ou un rachat d'actions est en général bien vu.", "Un dividende réduit ou supprimé est un mauvais signal.", "Le jour du détachement, le prix baisse mécaniquement du montant du dividende."],
+  acquisition: ["🤝", "Rachat d'entreprise", "Une entreprise en achète une autre, fusionne, ou vend une de ses activités.", "Le marché pense que l'opération est une bonne affaire.", "Le marché trouve l'opération trop chère ou risquée.", "En général, l'action de l'entreprise rachetée monte ; celle de l'acheteuse baisse un peu car elle paie cher."],
+  contrat: ["📝", "Contrat", "L'entreprise a gagné une commande ou un contrat.", "Un gros contrat, c'est du chiffre d'affaires en plus : plutôt bon pour l'action.", "Un contrat perdu ou annulé pèse sur l'action.", "L'effet dépend de la taille du contrat par rapport à l'entreprise."],
+  justice: ["⚖️", "Justice", "L'entreprise est visée par une enquête, une amende ou un procès.", "Une affaire qui se termine bien retire un risque : l'action peut remonter.", "Une amende ou une enquête fait peur aux investisseurs : l'action peut baisser.", "Tant qu'on ne connaît pas l'issue, l'incertitude pèse un peu."],
+  taux: ["🏦", "Taux d'intérêt", "Les banques centrales (BCE en Europe, Fed aux États-Unis) fixent le prix de l'argent emprunté.", "Des taux qui baissent rendent les crédits moins chers : c'est en général bon pour la Bourse, surtout l'immobilier.", "Des taux qui montent (ou restent hauts) freinent l'économie : pas bon pour la Bourse, sauf parfois pour les banques.", "Les marchés guettent chaque mot des banquiers centraux : une phrase peut tout faire bouger."],
+  inflation: ["🛒", "Inflation", "L'inflation, c'est la hausse des prix dans les magasins.", "Une inflation qui ralentit permet aux banques centrales de baisser les taux : plutôt bon pour la Bourse.", "Une inflation qui accélère pousse les taux à rester hauts : plutôt mauvais pour la Bourse.", "Les banques centrales visent environ 2 % d'inflation par an."],
+  petrole: ["🛢️", "Pétrole", "Le prix du baril de pétrole a bougé.", "Un pétrole plus cher aide les pétroliers, mais coûte cher aux compagnies aériennes, aux transporteurs et aux chimistes.", "Un pétrole moins cher pèse sur les pétroliers, mais aide les compagnies aériennes et les consommateurs.", "Le pétrole influence l'inflation, donc aussi les taux d'intérêt."],
+  douanes: ["🚧", "Droits de douane", "Des taxes sur les produits importés entre pays (souvent entre les États-Unis, l'Europe et la Chine).", "Moins de taxes, c'est bon pour les entreprises qui exportent beaucoup.", "Plus de taxes, c'est mauvais pour les entreprises qui exportent beaucoup : luxe, voitures, spiritueux, avions.", "Ces annonces changent souvent : la Bourse réagit fort puis se calme."],
+  chine: ["🇨🇳", "Chine", "Une nouvelle sur l'économie chinoise, très importante pour beaucoup d'entreprises françaises.", "Une Chine qui va mieux achète plus : bon pour le luxe, l'automobile, les spiritueux.", "Une Chine qui ralentit achète moins : mauvais pour le luxe, l'automobile, les spiritueux.", "Le luxe français fait une grosse partie de ses ventes avec les clients chinois."],
+  social: ["✊", "Social", "Grève, plan social ou suppressions de postes.", "Un accord qui met fin à une grève rassure.", "Une grève coûte de l'argent à l'entreprise ; un plan social montre souvent des difficultés.", "Parfois, la Bourse voit les économies de coûts d'un plan social d'un bon œil."],
+  tech: ["🤖", "Tech et IA", "Une nouvelle sur l'intelligence artificielle, les puces ou le numérique.", "L'engouement pour l'IA fait monter les fabricants de puces et les géants du numérique.", "Un doute sur l'IA peut faire chuter fort les actions tech, qui sont chères.", "Les actions tech bougent souvent plus fort que les autres, dans les deux sens."],
+  geopolitique: ["🌐", "Géopolitique", "Une tension entre pays (guerre, conflit, sanctions).", "Une détente rassure les marchés.", "Les conflits font peur : la Bourse baisse souvent, le pétrole et l'or montent, la défense monte.", "Souvent, le choc en Bourse est court si le conflit ne s'étend pas."],
+  politique: ["🏛️", "Politique", "Une nouvelle politique (gouvernement, budget, élections).", "Plus de stabilité rassure les investisseurs.", "L'incertitude politique en France pèse surtout sur les banques françaises.", "La Bourse n'aime pas l'incertitude, mais l'effet est souvent limité."],
+  notation: ["🅰️", "Note d'un pays", "Une agence (Moody's, Fitch, S&P) note la capacité d'un pays ou d'une entreprise à rembourser ses dettes.", "Une meilleure note fait baisser le coût des emprunts.", "Une note abaissée fait monter les taux d'emprunt : les banques sont les plus touchées.", "Ces notes sont souvent déjà anticipées par les marchés."],
+  autre: ["📰", "Actualité", "Une nouvelle sur l'économie ou les entreprises.", "La nouvelle semble plutôt positive.", "La nouvelle semble plutôt négative.", "L'effet sur les actions n'est pas clair."],
+};
+// thème → secteurs touchés : [mots du secteur, facteur, raison]. Effet = facteur × sens de la nouvelle (ou défaut).
+const SECTEURS_ACTU = {
+  taux: { defaut: 0, s: [[["immobilier", "centres commerciaux"], 1, "l'immobilier vit du crédit"], [["banque"], -0.5, "les banques gagnent sur l'écart des taux"]] },
+  inflation: { defaut: -1, s: [[["immobilier", "centres commerciaux"], 1, "sensible aux taux d'intérêt"]] },
+  petrole: { defaut: 0, s: [[["petrole", "energie"], 1, "vend du pétrole ou du gaz"], [["transport aerien", "automobile", "chimie"], -1, "le carburant est un gros coût"]] },
+  douanes: { defaut: -1, s: [[["luxe", "automobile", "spiritueux", "aeronautique", "vins"], 1, "exporte beaucoup"]] },
+  chine: { defaut: 0, s: [[["luxe", "automobile", "spiritueux", "vins", "semi-conducteurs"], 1, "vend beaucoup en Chine"]] },
+  tech: { defaut: 0, s: [[["puces", "semi-conducteurs", "logiciels", "informatique"], 1, "dans le secteur tech"]] },
+  geopolitique: { defaut: -1, s: [[["defense"], -1, "les conflits font monter les budgets militaires"], [["transport aerien", "hotellerie", "aeroports"], 1, "le tourisme souffre des tensions"], [["petrole"], -1, "le pétrole monte avec les tensions"]] },
+  politique: { defaut: -1, s: [[["banque"], 1, "les banques françaises y sont sensibles"]] },
+  notation: { defaut: -1, s: [[["banque"], 1, "les banques détiennent beaucoup de dette publique"]] },
+  social: { defaut: -1, s: [[["transport aerien", "aeroports"], 1, "les grèves clouent les avions au sol"]] },
+};
+const sansAccents = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+function nomAction(sym) {
+  return (D.moi.favoris || []).find((f) => f.s === sym)?.n || D.univers.find((x) => x.s === sym)?.n || (D.entrMoi?.positions || []).find((p) => p.sym === sym)?.nom || sym;
+}
+function effetsActu(a) {
+  const mes = mesSymboles();
+  const out = [];
+  (a.syms || []).filter((s) => mes.has(s)).forEach((s) => out.push({ sym: s, e: a.sens, pourquoi: "elle est directement citée" }));
+  const regle = SECTEURS_ACTU[a.theme];
+  if (regle) {
+    const sens = a.sens || regle.defaut;
+    mes.forEach((s) => {
+      if (out.some((o) => o.sym === s)) return;
+      const sect = sansAccents(RESUMES[s]?.[0]);
+      if (!sect) return;
+      for (const [mots, f, pourquoi] of regle.s) {
+        if (mots.some((m) => sect.includes(m))) { out.push({ sym: s, e: Math.sign(f * sens), pourquoi: `${RESUMES[s][0].replace(/^\S+\s/, "")} : ${pourquoi}` }); break; }
+      }
+    });
+  }
+  return out;
+}
+function actusFiltrees(miennes) {
+  const l = D.actus?.liste || [];
+  if (!miennes) return l;
+  const mes = mesSymboles();
+  return l.filter((a) => (a.syms || []).some((s) => mes.has(s)) || effetsActu(a).length);
+}
+const FLECHE = (e) => e > 0 ? ['<span class="vert">↗</span>', "peut faire monter"] : e < 0 ? ['<span class="rouge">↘</span>', "peut faire baisser"] : ['<span class="gris">↔</span>', "effet incertain sur"];
+function carteActu(a) {
+  const [ico, theme] = THEMES_ACTU[a.theme] || THEMES_ACTU.autre;
+  const eff = effetsActu(a);
+  const quand = a.ts ? ilYa({ toDate: () => new Date(a.ts) }) : "";
+  return `<a class="carte lien actu ${eff.length ? "mienne" : ""}" href="#actu/${esc(a.id)}">
+    <div class="ligne"><span class="pastille">${ico} ${esc(theme)}</span><span class="petit gris">${esc(quand)}</span></div>
+    <div class="nom actu-titre">${esc(a.titre)}</div>
+    <div class="ligne"><span class="petit gris">${esc(a.source || "")}</span>${eff.length ? `<span class="petit">${eff.slice(0, 2).map((o) => `${FLECHE(o.e)[0]} ${esc(nomAction(o.sym))}`).join(" · ")}</span>` : ""}</div>
+    <div class="actu-bouton">💡 Explique-moi</div></a>`;
+}
+PAGES.actu = (id) => {
+  if (id) return pageUneActu(id);
+  const miennes = etatUI.actuMiennes ?? true;
+  let html = ongletsInfos("actu") + `<h1 class="titre-page">Explique-moi l'actu</h1><p class="sous-titre">Les nouvelles qui comptent, expliquées simplement, avec leur effet possible sur tes actions.</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      <button class="btn btn-petit ${miennes ? "actif" : ""}" data-action="actu-filtre" data-v="1">⭐ Pour mes actions</button>
+      <button class="btn btn-petit ${!miennes ? "actif" : ""}" data-action="actu-filtre" data-v="0">Toute l'actu</button></div>`;
+  if (!D.actus) return html + `<div class="carte vide">Pas encore d'actualités.<br>Le robot les lit le matin vers 8 h 30, puis toutes les 90 minutes pendant la séance.</div>`;
+  const l = actusFiltrees(miennes);
+  if (!l.length) return html + `<div class="carte vide">Rien d'important sur tes actions en ce moment. 😌<br><button class="btn btn-petit" data-action="actu-filtre" data-v="0" style="margin-top:10px">Voir toute l'actu</button></div>`;
+  return html + l.slice(0, 25).map(carteActu).join("") + `<p class="petit gris">Titres de Google Actualités, mis à jour ${ilYa(D.actus.maj)}. Les explications sont générées automatiquement à partir du titre : lis l'article pour les détails.</p>`;
+};
+function pageUneActu(id) {
+  const a = (D.actus?.liste || []).find((x) => x.id === id);
+  let html = `<p><a href="javascript:history.back()">‹ Retour</a></p>`;
+  if (!a) return html + `<div class="carte vide">Cette nouvelle n'est plus dans la liste (elle date de plus de 2 jours).<br><a href="#actu">Voir l'actu du moment ›</a></div>`;
+  const [ico, theme, quoi, bon, mauvais, neutre] = THEMES_ACTU[a.theme] || THEMES_ACTU.autre;
+  const eff = effetsActu(a);
+  const autres = (a.syms || []).filter((s) => !eff.some((o) => o.sym === s));
+  html += `<div class="etiquette">${ico} ${esc(theme)} · ${esc(a.source || "")}</div>
+    <h1 class="actu-grand-titre">${esc(a.titre)}</h1>
+    <div class="carte explique-actu"><div class="explique-tete">💡 Ce que ça veut dire</div>
+      <p class="explique-phrase">${esc(quoi)}</p>
+      <div class="explique-point"><span>${a.theme === "petrole" ? (a.sens > 0 ? "📈" : a.sens < 0 ? "📉" : "🤔") : a.sens > 0 ? "🙂" : a.sens < 0 ? "😟" : "🤔"}</span><div>${a.theme === "petrole" ? (a.sens > 0 ? "Le pétrole <b>monte</b>. " + esc(bon) : a.sens < 0 ? "Le pétrole <b>baisse</b>. " + esc(mauvais) : esc(neutre)) : a.sens > 0 ? "La nouvelle a l'air <b>plutôt bonne</b>. " + esc(bon) : a.sens < 0 ? "La nouvelle a l'air <b>plutôt mauvaise</b>. " + esc(mauvais) : esc(neutre)}</div></div>
+      ${a.sens !== 0 ? `<div class="explique-point"><span>📖</span><div>${esc(neutre)}</div></div>` : ""}
+    </div>
+    <div class="carte"><div class="etiquette">📈 Effet possible sur tes actions</div>
+      ${eff.length ? eff.map((o) => { const [f, t] = FLECHE(o.e); return `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(o.sym)}"><div class="effet-fleche">${f}</div><div style="flex:1"><div class="nom">${esc(nomAction(o.sym))}</div><div class="petit gris">${t} cette action · ${esc(o.pourquoi)}</div></div><span class="petit gris">›</span></div>`; }).join("")
+        : `<p class="gris" style="margin:8px 0 0">Aucune de tes actions suivies ou de ton entraînement n'est directement concernée.</p>`}
+      ${autres.length ? `<p class="petit gris" style="margin:10px 0 0">Aussi citée${autres.length > 1 ? "s" : ""} : ${autres.map((s) => `<a href="#fiche/${esc(s)}">${esc(nomAction(s))}</a>`).join(", ")}</p>` : ""}
+    </div>
+    <p class="petit orange">⚠️ C'est une explication automatique à partir du titre, pas une certitude ni un conseil. Le marché peut réagir autrement, surtout si la nouvelle était déjà attendue.</p>
+    <div class="btn-groupe"><a class="btn btn-lime" href="${esc(a.lien)}" target="_blank" rel="noopener">📰 Lire l'article</a><a class="btn" href="#actu">Toute l'actu</a></div>`;
+  return html;
 }
 
 // ================================================================ PAGE : Alertes
@@ -1407,7 +1521,7 @@ function bandeauPleinEcran() {
     <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
 }
 const etapeNotif = (ok, texte, aide) => `<div class="etape-notif ${ok ? "ok" : ""}"><span>${ok ? "✅" : "○"}</span><div>${esc(texte)}${aide ? `<div class="petit gris">${esc(aide)}</div>` : ""}</div></div>`;
-const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["calendrier", "📅 Résultats et dividendes de mes actions (le matin)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
+const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["calendrier", "📅 Résultats et dividendes de mes actions (le matin)"], ["actu", "📰 Une nouvelle importante sur mes actions"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };

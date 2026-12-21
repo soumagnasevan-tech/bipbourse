@@ -533,7 +533,12 @@ def actus_du_moment(db, profils, liste, etat, prefs, essai=False, forcer=False):
 
 def actus_profil(actus, mes, n=3):
     """Les nouvelles à mettre dans le briefing d'un profil : d'abord ses actions, puis l'économie."""
-    a_lui = [a for a in actus if any(s in mes for s in a["syms"])]
+    a_lui, deja = [], set()
+    for a in actus:  # une seule nouvelle par action
+        s = next((s for s in a["syms"] if s in mes), None)
+        if s and s not in deja:
+            a_lui.append(a)
+            deja.add(s)
     eco = [a for a in actus if a["theme"] in ("taux", "inflation", "petrole", "douanes", "geopolitique", "politique",
                                                "chine", "tech", "notation") and a not in a_lui]
     return [{"id": a["id"], "titre": a["titre"], "source": a["source"]} for a in (a_lui[:2] + eco)[:n]]
