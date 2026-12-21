@@ -14,5 +14,13 @@ firebase.initializeApp({
 // Firebase affiche la notification tout seul, et l'ouvre au bon endroit quand on la touche.
 firebase.messaging();
 
+// Pastille rouge sur l'icône BipBourse : le nombre de bips pas encore lus dans le centre de notifications.
+self.addEventListener("push", (e) => {
+  e.waitUntil(new Promise((ok) => setTimeout(ok, 800))
+    .then(() => self.registration.getNotifications())
+    .then((n) => self.navigator.setAppBadge ? self.navigator.setAppBadge(Math.max(1, n.length)) : null)
+    .catch(() => {}));
+});
+
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));

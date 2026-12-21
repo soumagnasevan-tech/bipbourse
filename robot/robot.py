@@ -143,40 +143,59 @@ def ouvrir_firebase():
     return firestore.client()
 
 
-def envoyer_push(db, titre, texte, lien="#alertes", sorte="achat", prefs=None, profil=None):
+def envoyer_push(db, titre, texte, lien="#alertes", sorte="achat", prefs=None, profil=None, profils=None):
     """Notification sur les appareils où on a touché « Activer les notifications ».
     prefs : {profil: préférences}. Chaque appareil suit les préférences de son propriétaire.
-    profil : n'envoyer qu'aux appareils de ce profil (ex. brief personnel)."""
-    from firebase_admin import messaging
+    profil : n'envoyer qu'aux appareils de ce profil (ex. briefing personnel).
+    Chaque bip est aussi rangé dans « bips » : l'appli en garde l'historique (la cloche 🔔)."""
+    from firebase_admin import firestore, messaging
     prefs = prefs or {}
-    def veut(d):
-        pr = (d.to_dict() or {}).get("profil", "moi")
+    def veut(pr):
         if profil is not None and pr != profil:
             return False
         return prefs.get(pr, NOTIF_DEFAUT).get(sorte, True)
-    docs = [d for d in db.collection("appareils").stream() if veut(d)]
-    if not docs:
+    # qui doit recevoir ce bip (même s'il n'a pas encore d'appareil enregistré)
+    cibles = [profil] if profil is not None else (profils or list(prefs) or ["moi"])
+    cibles = [p for p in cibles if veut(p)]
+    if not cibles:
         return 0
-    msgs = [messaging.Message(
-        token=doc.get("token"),
-        data={"titre": titre, "texte": texte, "lien": lien},
-        webpush=messaging.WebpushConfig(
-            headers={"Urgency": "high", "TTL": "21600"},
-            notification=messaging.WebpushNotification(
-                title=titre, body=texte, icon=APP_URL + "icones/icone-192.png",
-                tag=f"{sorte}-{hashlib.md5((titre + texte).encode()).hexdigest()[:8]}"),
-            fcm_options=messaging.WebpushFCMOptions(link=APP_URL + lien)))
-        for doc in docs if doc.get("token")]
+    db.collection("bips").add({"ts": firestore.SERVER_TIMESTAMP, "titre": titre, "texte": texte, "lien": lien,
+                               "sorte": sorte, "profils": cibles})
+    docs = [d for d in db.collection("appareils").stream() if veut((d.to_dict() or {}).get("profil", "moi"))]
+    msgs, cibles_docs = [], []
+    for doc in docs:
+        if not doc.get("token"):
+            continue
+        cibles_docs.append(doc)
+        msgs.append(messaging.Message(
+            token=doc.get("token"),
+            data={"titre": titre, "texte": texte, "lien": lien, "sorte": sorte},
+            webpush=messaging.WebpushConfig(
+                headers={"Urgency": "high", "TTL": "21600"},
+                notification=messaging.WebpushNotification(
+                    title=titre, body=texte, icon=APP_URL + "icones/icone-192.png",
+                    tag=f"{sorte}-{hashlib.md5((titre + texte).encode()).hexdigest()[:8]}"),
+                fcm_options=messaging.WebpushFCMOptions(link=APP_URL + lien))))
     if not msgs:
+        print(f"   🔕 « {titre} » : aucun appareil enregistré pour {', '.join(cibles)}")
         return 0
     rep = messaging.send_each(msgs)
-    for doc, r in zip(docs, rep.responses):
+    for doc, r in zip(cibles_docs, rep.responses):
         if not r.success and isinstance(r.exception, (messaging.UnregisteredError,
                                                         messaging.SenderIdMismatchError)):
             doc.reference.delete()  # appareil qui n'existe plus
         elif not r.success:
             print(f"   (notification non envoyée : {r.exception})")
+    print(f"   🔔 « {titre} » → {rep.success_count}/{len(msgs)} appareil(s)")
     return rep.success_count
+
+
+def compter_appareils(db):
+    n = {}
+    for d in db.collection("appareils").stream():
+        p = (d.to_dict() or {}).get("profil", "moi")
+        n[p] = n.get(p, 0) + 1
+    return n
 
 
 def envoyer_telegram(texte):
@@ -349,7 +368,7 @@ def faire_briefing(db, profil, donnees, monde, alertes_recentes, aujourdhui):
     if us:
         bouts.append(f"Wall Street {evol(us['var'], True)} {quand(us['date'], aujourdhui)} soir")
     if jp:
-        bouts.append(f"Tokyo {evol(jp['var'])} ce matin" if jp["date"] == aujourdhui
+        bouts.append(f"Tokyo {evol(jp['var'], True)} ce matin" if jp["date"] == aujourdhui
                      else f"Tokyo {evol(jp['var'], True)} {quand(jp['date'], aujourdhui)}")
     if bouts:
         points.append({"ico": "🌍", "texte": " et ".join(bouts) + "."})
@@ -556,16 +575,16 @@ def main():
         if al["attention"]:
             titre = f"⚠️ Grosse chute : {al['nom']}"
             texte = f"{fmt_pct(al['var'])} aujourd'hui. Vérifie l'actualité avant tout achat."
-        envoyer_push(db, titre, texte, f"#fiche/{al['sym']}", "achat", prefs)
+        envoyer_push(db, titre, texte, f"#fiche/{al['sym']}", "achat", prefs, profils=list(profils) or ["moi"])
         envoyer_telegram(f"{titre}\n{texte}")
     if len(achats) > 6:
         envoyer_push(db, f"🟢 {len(achats) - 6} autres achats possibles", "Ouvre BipBourse pour les voir.",
-                     "#alertes", "achat", prefs)
+                     "#alertes", "achat", prefs, profils=list(profils) or ["moi"])
     if mouvements:
         noms = ", ".join(f"{m['nom']} {fmt_pct(m['var'])}" for m in mouvements[:4])
         plus = f" et {len(mouvements) - 4} autres" if len(mouvements) > 4 else ""
         titre = f"🟡 {len(mouvements)} gros mouvement{'s' if len(mouvements) > 1 else ''}"
-        envoyer_push(db, titre, noms + plus, "#alertes", "mouvement", prefs)
+        envoyer_push(db, titre, noms + plus, "#alertes", "mouvement", prefs, profils=list(profils) or ["moi"])
         envoyer_telegram(f"{titre}\n{noms}{plus}")
 
     # 4. Le robot joue aussi
@@ -585,6 +604,7 @@ def main():
         etat["briefing_ts"] = firestore.SERVER_TIMESTAMP
         print("Briefing du matin envoyé.")
 
+    etat["appareils"] = compter_appareils(db)
     etat.update(derniere=firestore.SERVER_TIMESTAMP, lisibles=len(ok), total=len(res),
                 nouvelles=len(nouvelles))
     etat_ref.set(etat)

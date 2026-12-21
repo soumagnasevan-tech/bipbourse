@@ -117,7 +117,7 @@ function etatBourse() {
 
 // ---------------------------------------------------------------- données (temps réel)
 const D = {
-  univers: [], moi: {}, entrMoi: null, entrRobot: null, marche: null, alertes: [], etat: null,
+  univers: [], bips: [], moi: {}, entrMoi: null, entrRobot: null, marche: null, alertes: [], etat: null,
   cours: {}, utilisateur: null,
 };
 const abonnements = [];
@@ -160,6 +160,11 @@ function demarrerDonnees() {
     rafraichir();
   });
   ecoute(doc(db, "marche", "jour"), (s) => { D.marche = s.data() || null; rafraichir(); });
+  ecoute(query(collection(db, "bips"), orderBy("ts", "desc"), limit(60)), (s) => {
+    D.bips = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.profils || b.profils.includes(PID));
+    majCloche();
+    rafraichir();
+  });
   ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
@@ -219,6 +224,11 @@ onAuthStateChanged(auth, async (u) => {
   rendre();
 });
 
+// pastille rouge sur l'icône de l'appli : effacée dès qu'on ouvre BipBourse
+function effacerPastille() { try { navigator.clearAppBadge?.(); } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") effacerPastille(); });
+effacerPastille();
+
 // ---------------------------------------------------------------- navigation
 window.addEventListener("hashchange", () => { $("#contenu").scrollTop = 0; rendre(); });
 function routeActuelle() {
@@ -251,6 +261,7 @@ function rendre() {
   }
   apresRendu.forEach((f) => f());
   apresRendu.length = 0;
+  majCloche();
 }
 const apresRendu = [];
 let dernierePage = null;
@@ -500,6 +511,38 @@ function ecouterBriefing() {
   speechSynthesis.speak(u);
   parleEnCours = true; rendre();
 }
+
+// ================================================================ Bips (historique des notifications)
+const msDe = (ts) => ts?.toMillis ? ts.toMillis() : ts?.toDate ? +ts.toDate() : 0;
+function nbBipsNonLus() {
+  const vu = D.moi.bips_vu || 0;
+  return D.bips.filter((b) => msDe(b.ts) > vu).length;
+}
+function majCloche() {
+  const el = $("#cloche-nb");
+  if (!el) return;
+  const n = D.moiOk ? nbBipsNonLus() : 0;
+  el.textContent = n > 9 ? "9+" : n;
+  el.classList.toggle("cache", !n);
+}
+const SORTES_BIP = { achat: ["🟢", "Achat possible"], mouvement: ["🟡", "Gros mouvement"], brief: ["☀️", "Briefing"], favori: ["⭐", "Action suivie"], calendrier: ["📅", "Calendrier"], actu: ["📰", "Actu"] };
+PAGES.bips = () => {
+  const vu = D.moi.bips_vu || 0;
+  const dernier = msDe(D.bips[0]?.ts);
+  if (dernier > vu) setTimeout(() => sauverMoi({ bips_vu: dernier }).catch(() => {}), 1500);
+  let html = `<h1 class="titre-page">Tes bips</h1><p class="sous-titre">Tout ce que le robot t'a envoyé, même si tu as raté la notification.</p>`;
+  if (!D.bips.length) return html + `<div class="carte vide">Pas encore de bip.<br>Le robot t'en enverra dès qu'il repère quelque chose.</div>`;
+  let jour = null;
+  html += D.bips.map((b) => {
+    const d = b.ts?.toDate ? b.ts.toDate().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" }) : "";
+    const tete = d !== jour ? ((jour = d), `<div class="etiquette" style="margin:16px 0 8px">${esc(dateFr(d))}</div>`) : "";
+    const [ico, nom] = SORTES_BIP[b.sorte] || ["🔔", "Bip"];
+    return tete + `<div class="carte lien bip ${msDe(b.ts) > vu ? "nouveau" : ""}" data-action="ouvrir" data-v="${esc(b.lien || "#alertes")}">
+      <div class="ligne"><span class="petit gris">${ico} ${esc(nom)} · ${heure(b.ts)}</span>${msDe(b.ts) > vu ? '<span class="pastille vert">nouveau</span>' : ""}</div>
+      <div class="nom" style="margin-top:4px">${esc(b.titre)}</div><div class="petit">${esc(b.texte)}</div></div>`;
+  }).join("");
+  return html;
+};
 
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {
@@ -1245,6 +1288,8 @@ function bandeauPleinEcran() {
   return `<div class="carte bandeau-installer"><div class="ligne"><b>📱 Pour avoir BipBourse en plein écran</b><button class="btn btn-petit" data-action="fermer-bandeau" aria-label="Fermer">✕</button></div>
     <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
 }
+const etapeNotif = (ok, texte, aide) => `<div class="etape-notif ${ok ? "ok" : ""}"><span>${ok ? "✅" : "○"}</span><div>${esc(texte)}${aide ? `<div class="petit gris">${esc(aide)}</div>` : ""}</div></div>`;
+const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };
@@ -1255,11 +1300,22 @@ PAGES.reglages = () => {
   else if (perm === "denied") etatNotif = `<p class="rouge">Les notifications sont bloquées. ${estIOS ? "Va dans Réglages de l'iPhone → Notifications → BipBourse, et active-les." : "Autorise-les dans les réglages du site de ton navigateur (le cadenas à côté de l'adresse)."}</p>`;
   else if (perm === "absent") etatNotif = `<p class="gris">Ce navigateur ne sait pas recevoir de notifications.</p>`;
   else etatNotif = `<button class="btn btn-lime" data-action="notifs">🔔 Activer les notifications</button>`;
+  const nbApp = D.etat?.appareils ? (D.etat.appareils[PID] || 0) : null;
   return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)} · version ${VERSION_APPLI} · ${installee() ? "appli installée (plein écran)" : "ouverte dans le navigateur"}</p>
     ${carteThemes()}
-    <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
+    <div class="carte"><h3>🔔 Notifications sur cet appareil</h3>
+      <div class="etapes-notif">
+        ${etapeNotif(!estIOS || installee(), "BipBourse installée sur l'écran d'accueil", estIOS ? "Obligatoire sur iPhone" : "Pas nécessaire sur ordinateur")}
+        ${etapeNotif(perm === "granted", "Notifications autorisées", perm === "denied" ? "Bloquées" : "")}
+        ${etapeNotif(perm === "granted" && !!localStorage.getItem("bip-appareil"), "Appareil enregistré auprès du robot", "")}
+      </div>
+      ${etatNotif}
+      ${nbApp != null ? `<p class="petit gris" style="margin:10px 0 0">📱 ${nbApp} appareil${nbApp > 1 ? "s reçoivent" : " reçoit"} tes bips (compté au dernier passage du robot).</p>` : ""}
       <div class="separateur"></div>
-      ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+      <div class="etiquette" style="margin-bottom:4px">Ce que tu veux recevoir</div>
+      ${NOTIF_SORTES.map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+      <p class="texte-aide">Le robot regarde toutes les 30 minutes de 9 h à 17 h 45 (et le soir pour les actions américaines). Il bipe même quand l'appli est fermée.</p>
+      <a class="btn btn-petit" href="#bips">🔔 Voir tous mes bips</a>
     </div>
     <div class="carte"><h3>🤖 Le robot</h3>
       <div class="ligne"><span class="gris">Dernière analyse</span><span>${ilYa(D.etat?.derniere)}</span></div>
@@ -1274,6 +1330,27 @@ PAGES.reglages = () => {
 async function enregistrementSW() {
   return navigator.serviceWorker.register("./firebase-messaging-sw.js", { scope: "./" });
 }
+// À chaque ouverture : vérifie que l'adresse de notification de cet appareil est toujours la bonne
+// (l'iPhone la change parfois ; sans ça, les bips n'arriveraient plus).
+async function rafraichirJeton(reg) {
+  await navigator.serviceWorker.ready;
+  const token = await getToken(getMessaging(app), { vapidKey: CLE_WEB_PUSH, serviceWorkerRegistration: reg });
+  if (!token) return;
+  if (localStorage.getItem("bip-jeton") === token && localStorage.getItem("bip-appareil")) return;
+  await enregistrerAppareil(token);
+}
+async function enregistrerAppareil(token) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  const ancien = localStorage.getItem("bip-appareil");
+  await setDoc(doc(db, "appareils", id), {
+    token, cree: serverTimestamp(), profil: PID,
+    appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
+  });
+  if (ancien && ancien !== id) deleteDoc(doc(db, "appareils", ancien)).catch(() => {});
+  localStorage.setItem("bip-appareil", id);
+  localStorage.setItem("bip-jeton", token);
+}
 async function activerNotifications() {
   if (!(await isSupported())) { toast("Cet appareil ne gère pas les notifications web."); return; }
   const perm = await Notification.requestPermission();
@@ -1282,13 +1359,7 @@ async function activerNotifications() {
   await navigator.serviceWorker.ready;
   const token = await getToken(getMessaging(app), { vapidKey: CLE_WEB_PUSH, serviceWorkerRegistration: reg });
   if (!token) { toast("Impossible d'obtenir l'adresse de notification."); return; }
-  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-  await setDoc(doc(db, "appareils", id), {
-    token, cree: serverTimestamp(), profil: PID,
-    appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
-  });
-  localStorage.setItem("bip-appareil", id);
+  await enregistrerAppareil(token);
   toast("✅ Notifications activées sur cet appareil");
   rendre();
 }
@@ -1300,7 +1371,10 @@ async function testerNotification() {
 async function preparerMessagesPremierPlan() {
   try {
     if (!(await isSupported())) return;
-    if (Notification.permission === "granted") await enregistrementSW();
+    if (Notification.permission === "granted") {
+      const reg = await enregistrementSW();
+      rafraichirJeton(reg).catch((e) => console.warn(e));
+    }
     onMessage(getMessaging(app), (m) => {
       const t = m.notification?.title || m.data?.titre || "BipBourse";
       const b = m.notification?.body || m.data?.texte || "";
