@@ -588,3 +588,17 @@ body, .contenu, .carte, .menu, .entete { transition: background-color .4s ease, 
 .etape-notif { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--panel2); }
 .etape-notif > span { width: 20px; text-align: center; color: var(--gris); }
 .etape-notif.ok > span { color: var(--lime); }
+
+/* ---------- actions suivies : seuil d'alerte ---------- */
+.fav-ligne { gap: 10px; align-items: center; }
+.fav-seuil { white-space: nowrap; font-size: 12px; padding: 6px 9px; }
+.fav-seuil.eteint { opacity: .55; }
+.fav-jauge { height: 4px; border-radius: 3px; background: var(--panel2); margin-top: 6px; max-width: 160px; overflow: hidden; }
+.fav-jauge div { height: 100%; border-radius: 3px; }
+.fav-jauge .h { background: var(--hausse, var(--lime)); }
+.fav-jauge .b { background: var(--rouge); }
+.fav-jauge.plein { box-shadow: 0 0 8px rgba(255, 181, 71, .6); }
+.fav-alerte { border-color: rgba(255, 181, 71, .55); background: linear-gradient(90deg, rgba(255, 181, 71, .12), var(--panel) 70%); }
+.fav-alerte a { color: var(--texte); text-decoration: none; }
+.fav-calme { display: flex; gap: 10px; align-items: center; }
+.seuils { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }

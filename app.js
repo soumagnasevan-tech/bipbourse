@@ -33,7 +33,8 @@ const PROFILS = {
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
 const VERSION_APPLI = 16;
-const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
+const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true };
+const SEUIL_FAVORI = 3;
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
 const app = initializeApp(firebaseConfig);
@@ -281,6 +282,8 @@ document.addEventListener("click", async (e) => {
     else if (a === "fermer-bandeau") { sessionStorage.setItem("bandeau-ferme", "1"); rendre(); }
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
     else if (a === "briefing-ecouter") ecouterBriefing();
+    else if (a === "seuil-favori") fenetreSeuil(v);
+    else if (a === "choisir-seuil") await choisirSeuil(v, Number(el.dataset.seuil));
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
     else if (a === "confirmer-achat") await confirmerAchat();
@@ -672,10 +675,12 @@ PAGES.marche = () => {
 };
 
 // ================================================================ PAGE : Entreprises suivies
+const seuilDe = (f) => f.seuil ?? SEUIL_FAVORI;
 PAGES.suivies = () => {
   const fav = D.moi.favoris || [];
-  let html = `<h1 class="titre-page">Entreprises suivies</h1><p class="sous-titre">Le robot les surveille en plus de sa liste et te prévient s'il y a un signal.</p>
-    <div class="carte"><label class="etiquette" for="recherche-suivies">Ajouter une entreprise</label>
+  const auj = aujourdhui();
+  let html = `<h1 class="titre-page">Entreprises suivies</h1><p class="sous-titre">Le robot les surveille et te bipe si l'une bouge plus que ton seuil d'alerte (🔔).</p>`;
+  const recherche = `<div class="carte"><label class="etiquette" for="recherche-suivies">Ajouter une entreprise</label>
       <input id="recherche-suivies" class="champ" placeholder="Nom ou symbole (ex. Airbus, MC.PA)" autocomplete="off" value="${esc(etatUI["recherche-suivies"] || "")}">
       <div id="recherche-suivies-res" class="resultats">${resultatsRecherche(etatUI["recherche-suivies"] || "", "suivre")}</div>
       <details style="margin-top:10px"><summary class="petit gris">Elle n'est pas dans la liste ?</summary>
@@ -684,19 +689,50 @@ PAGES.suivies = () => {
         <input id="nom-perso" class="champ" style="flex:1;min-width:140px" placeholder="Nom (facultatif)" autocomplete="off">
         <button class="btn" data-action="ajouter-symbole">Ajouter</button></div>
       </details></div>`;
-  if (!fav.length) return html + `<div class="carte vide">Tu ne suis encore aucune entreprise. Cherche-en une ci-dessus.</div>`;
+  if (!fav.length) return html + recherche + `<div class="carte vide">Tu ne suis encore aucune entreprise. Cherche-en une ci-dessus.</div>`;
+  // qui a dépassé son seuil aujourd'hui ?
+  const fortes = fav.filter((f) => { const c = D.cours[f.s]; return seuilDe(f) && c?.var != null && c.date === auj && Math.abs(c.var) >= seuilDe(f); });
+  if (fortes.length) {
+    html += `<div class="carte fav-alerte"><div class="etiquette">⚡ Aujourd'hui</div><p style="margin:6px 0 0">${fortes.length > 1 ? `<b>${fortes.length} de tes actions</b> bougent plus que ton seuil :` : "Une de tes actions bouge plus que ton seuil :"} ${fortes.map((f) => `<a href="#fiche/${esc(f.s)}"><b>${esc(f.n)}</b> <span class="${coul(D.cours[f.s].var)}">${pct(D.cours[f.s].var)}</span></a>`).join(", ")}.</p></div>`;
+  } else {
+    html += `<div class="carte fav-calme"><span>😌</span><div class="petit">Aucune de tes actions suivies n'a dépassé son seuil aujourd'hui.</div></div>`;
+  }
   html += `<div class="carte">` + fav.map((f) => {
     const c = D.cours[f.s];
-    let etat = '<span class="petit gris">en attente du robot…</span>';
-    if (c?.erreur) etat = '<span class="petit rouge">symbole introuvable</span>';
+    const seuil = seuilDe(f);
+    let droite = '<span class="petit gris">en attente du robot…</span>', jaugeV = "";
+    if (c?.erreur) droite = '<span class="petit rouge">symbole introuvable</span>';
     else if (c?.prix != null) {
-      const sig = c.bas && c.prix < c.bas ? '<span class="pastille vert">🟢 signal</span>' : c.rsi != null && c.rsi < 30 ? '<span class="pastille orange">survente</span>' : "";
-      etat = `${sig} <span class="chiffre">${nb(c.prix)} ${c.devise || dev(f.s)}</span> <span class="chiffre ${coul(c.var)}">${pct(c.var)}</span>`;
+      const sig = c.bas && c.prix < c.bas ? '<span class="pastille vert">🟢 signal</span> ' : c.rsi != null && c.rsi < 30 ? '<span class="pastille orange">survente</span> ' : "";
+      droite = `${sig}<div class="chiffre">${nb(c.prix)} ${c.devise || dev(f.s)}</div><div class="chiffre ${coul(c.var)}">${pct(c.var)}</div>`;
+      if (seuil) {
+        const r = Math.min(1, Math.abs(c.var || 0) / seuil);
+        jaugeV = `<div class="fav-jauge ${r >= 1 ? "plein" : ""}" title="Variation par rapport à ton seuil"><div class="${c.var >= 0 ? "h" : "b"}" style="width:${Math.round(r * 100)}%"></div></div>`;
+      }
     }
-    return `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(f.s)}"><div><div class="nom">${esc(f.n)}</div><div class="petit gris">${esc(f.s)}</div></div><div style="text-align:right">${etat}</div></div>`;
-  }).join("") + `</div>`;
+    return `<div class="liste-ligne fav-ligne"><div data-action="ouvrir" data-v="#fiche/${esc(f.s)}" style="flex:1;min-width:0"><div class="nom">${esc(f.n)}</div><div class="petit gris">${esc(f.s)}</div>${jaugeV}</div>
+      <button class="btn btn-petit fav-seuil ${seuil ? "" : "eteint"}" data-action="seuil-favori" data-v="${esc(f.s)}" aria-label="Seuil d'alerte">${seuil ? `🔔 ±${nb(seuil, 0)} %` : "🔕"}</button>
+      <div style="text-align:right;min-width:86px" data-action="ouvrir" data-v="#fiche/${esc(f.s)}">${droite}</div></div>`;
+  }).join("") + `</div><p class="petit gris">🔔 = ton seuil d'alerte. Le robot te bipe quand l'action monte ou baisse plus que ça dans la journée, puis à chaque palier (3 %, 6 %, 9 %…). Touche-le pour le changer.</p>` + recherche;
   return html;
 };
+function fenetreSeuil(sym) {
+  const f = (D.moi.favoris || []).find((x) => x.s === sym);
+  if (!f) return;
+  const actuel = seuilDe(f);
+  ouvrirFenetre(`<h3>🔔 Alerte pour ${esc(f.n)}</h3>
+    <p>Le robot te bipe si ${esc(f.n)} monte ou baisse de plus de…</p>
+    <div class="seuils">${[2, 3, 5, 8, 10].map((v) => `<button class="btn ${actuel === v ? "btn-lime" : ""}" data-action="choisir-seuil" data-v="${esc(sym)}" data-seuil="${v}">±${v} %</button>`).join("")}
+      <button class="btn ${!actuel ? "btn-lime" : ""}" data-action="choisir-seuil" data-v="${esc(sym)}" data-seuil="0">🔕 Jamais</button></div>
+    <p class="petit gris">Repère : une grande entreprise bouge en général de moins de 2 % par jour. ±3 % est un bon réglage pour commencer ; ±5 % ou plus pour les petites actions qui bougent beaucoup.</p>
+    <div class="btn-groupe"><button class="btn" data-fermer>Fermer</button></div>`);
+}
+async function choisirSeuil(sym, v) {
+  const fav = (D.moi.favoris || []).map((f) => f.s === sym ? { ...f, seuil: v } : f);
+  await sauverMoi({ favoris: fav });
+  fermerFenetre();
+  toast(v ? `🔔 Alerte à ±${v} %` : "🔕 Plus d'alerte pour cette action");
+}
 async function basculerFavori(sym, nom) {
   const fav = [...(D.moi.favoris || [])];
   const i = fav.findIndex((f) => f.s === sym);
@@ -1289,7 +1325,7 @@ function bandeauPleinEcran() {
     <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
 }
 const etapeNotif = (ok, texte, aide) => `<div class="etape-notif ${ok ? "ok" : ""}"><span>${ok ? "✅" : "○"}</span><div>${esc(texte)}${aide ? `<div class="petit gris">${esc(aide)}</div>` : ""}</div></div>`;
-const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
+const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };

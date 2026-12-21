@@ -46,7 +46,8 @@ SEUIL_CHUTE = 10.0      # au-delà : « vérifie l'actualité avant d'acheter »
 STOP_LOSS = 0.08
 STOP_SUIVEUR = 0.15
 REGLAGES_DEFAUT = {"capital": 20.0, "mise": 10.0, "frais": "fixe"}
-NOTIF_DEFAUT = {"achat": True, "mouvement": True, "brief": True}
+NOTIF_DEFAUT = {"achat": True, "mouvement": True, "brief": True, "favori": True}
+SEUIL_FAVORI = 3.0      # % : alerte par défaut sur une action suivie (réglable action par action)
 
 
 # ------------------------------------------------------------------ outils
@@ -188,6 +189,38 @@ def envoyer_push(db, titre, texte, lien="#alertes", sorte="achat", prefs=None, p
             print(f"   (notification non envoyée : {r.exception})")
     print(f"   🔔 « {titre} » → {rep.success_count}/{len(msgs)} appareil(s)")
     return rep.success_count
+
+
+def alertes_favoris(db, profils, prefs, analyses, etat, aujourdhui):
+    """Bip personnel quand une action suivie dépasse son seuil (par défaut ±3 %).
+    Un nouveau bip part à chaque palier franchi : 3 %, puis 6 %, puis 9 %…"""
+    deja = etat.get("favoris_bips") or {}
+    if deja.get("date") != aujourdhui:
+        deja = {"date": aujourdhui, "vus": {}}
+    for pid, p in profils.items():
+        a_dire = []
+        for f in p.get("favoris") or []:
+            seuil = f.get("seuil", SEUIL_FAVORI)
+            a = analyses.get(f.get("s"))
+            if not seuil or not a or a.get("erreur") or a["date"] != aujourdhui:
+                continue
+            palier = int(abs(a["var"]) // seuil)
+            cle = f"{pid}|{a['sym']}|{'h' if a['var'] > 0 else 'b'}".replace(".", "_")
+            if palier >= 1 and palier > deja["vus"].get(cle, 0):
+                deja["vus"][cle] = palier
+                a_dire.append((f, a, seuil))
+        for f, a, seuil in a_dire[:4]:
+            nom = f.get("n") or a["nom"]
+            sens = "monte" if a["var"] > 0 else "baisse"
+            titre = f"⭐ {nom} {fmt_pct(a['var'])} aujourd'hui"
+            texte = (f"Ton action suivie {sens} fort : {fmt_nb(a['prix'])} {a['devise']}. "
+                     f"Ton seuil d'alerte est de ±{fmt_nb(seuil, 0)} %.")
+            envoyer_push(db, titre, texte, f"#fiche/{a['sym']}", "favori", prefs, profil=pid)
+        if len(a_dire) > 4:
+            noms = ", ".join(f"{(f.get('n') or a['nom'])} {fmt_pct(a['var'])}" for f, a, _ in a_dire[4:8])
+            envoyer_push(db, f"⭐ {len(a_dire) - 4} autres actions suivies bougent fort", noms, "#suivies",
+                         "favori", prefs, profil=pid)
+    etat["favoris_bips"] = deja
 
 
 def compter_appareils(db):
@@ -586,6 +619,9 @@ def main():
         titre = f"🟡 {len(mouvements)} gros mouvement{'s' if len(mouvements) > 1 else ''}"
         envoyer_push(db, titre, noms + plus, "#alertes", "mouvement", prefs, profils=list(profils) or ["moi"])
         envoyer_telegram(f"{titre}\n{noms}{plus}")
+
+    # 3 bis. Tes actions suivies : alerte quand elles bougent plus que ton seuil
+    alertes_favoris(db, profils, prefs, analyses, etat, aujourdhui)
 
     # 4. Le robot joue aussi
     portefeuille_robot(db, reglages, analyses, achats, aujourdhui)
