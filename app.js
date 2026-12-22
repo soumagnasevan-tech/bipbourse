@@ -32,8 +32,9 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 16;
-const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true };
+const VERSION_APPLI = 17;
+const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true, calendrier: true, actu: true };
+const SEUIL_FAVORI = 3;
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
 
 const app = initializeApp(firebaseConfig);
@@ -117,7 +118,7 @@ function etatBourse() {
 
 // ---------------------------------------------------------------- données (temps réel)
 const D = {
-  univers: [], moi: {}, entrMoi: null, entrRobot: null, marche: null, alertes: [], etat: null,
+  univers: [], bips: [], moi: {}, entrMoi: null, entrRobot: null, marche: null, alertes: [], etat: null,
   cours: {}, utilisateur: null,
 };
 const abonnements = [];
@@ -160,6 +161,14 @@ function demarrerDonnees() {
     rafraichir();
   });
   ecoute(doc(db, "marche", "jour"), (s) => { D.marche = s.data() || null; rafraichir(); });
+  ecoute(query(collection(db, "bips"), orderBy("ts", "desc"), limit(60)), (s) => {
+    D.bips = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.profils || b.profils.includes(PID));
+    majCloche();
+    rafraichir();
+  });
+  ecoute(doc(db, "actus", "jour"), (s) => { D.actus = s.data() || null; rafraichir(); });
+  ecoute(doc(db, "calendrier", "prochains"), (s) => { D.calendrier = s.data() || null; rafraichir(); });
+  ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
   ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
     D.alertes = s.docs.map((d) => d.data());
@@ -218,6 +227,11 @@ onAuthStateChanged(auth, async (u) => {
   rendre();
 });
 
+// pastille rouge sur l'icône de l'appli : effacée dès qu'on ouvre BipBourse
+function effacerPastille() { try { navigator.clearAppBadge?.(); } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") effacerPastille(); });
+effacerPastille();
+
 // ---------------------------------------------------------------- navigation
 window.addEventListener("hashchange", () => { $("#contenu").scrollTop = 0; rendre(); });
 function routeActuelle() {
@@ -250,6 +264,7 @@ function rendre() {
   }
   apresRendu.forEach((f) => f());
   apresRendu.length = 0;
+  majCloche();
 }
 const apresRendu = [];
 let dernierePage = null;
@@ -268,6 +283,12 @@ document.addEventListener("click", async (e) => {
     else if (a === "theme") { appliquerTheme(v); rendre(); toast(`🎨 Thème « ${esc(THEMES.find((t) => t[0] === v)?.[1] || v)} »`, 1800); }
     else if (a === "fermer-bandeau") { sessionStorage.setItem("bandeau-ferme", "1"); rendre(); }
     else if (a === "periode") { etatUI.periode = Number(v); rendre(); }
+    else if (a === "briefing-ecouter") ecouterBriefing();
+    else if (a === "seuil-favori") fenetreSeuil(v);
+    else if (a === "cal-tout") { etatUI.calTout = v === "1"; rendre(); }
+    else if (a === "actu-filtre") { etatUI.actuMiennes = v === "1"; rendre(); }
+    else if (a === "evt") fenetreEvt(v, el.dataset.s, el.dataset.n, el.dataset.d);
+    else if (a === "choisir-seuil") await choisirSeuil(v, Number(el.dataset.seuil));
     else if (a === "suivre") await basculerFavori(v, el.dataset.n);
     else if (a === "acheter") fenetreAchat(v, el.dataset.n, el.dataset.pourquoi || "");
     else if (a === "confirmer-achat") await confirmerAchat();
@@ -387,13 +408,13 @@ PAGES.accueil = () => {
   const prenom = (D.utilisateur?.displayName || "").split(" ")[0];
   const salut = (heureP < 18 ? "Bonjour" : "Bonsoir") + (prenom ? " " + esc(prenom) : "");
   let html = `<div class="cockpit-entete"><div><div class="etiquette">${esc(dateFr(auj))}</div><h1 class="titre-page">${salut} 👋</h1></div></div>`;
+  html += carteBriefingAccueil(heureP);
 
   // jauge + phrase du jour
   html += `<div class="carte cockpit-humeur">
     <div class="cockpit-jauge">${h ? jauge(h.ph) : jauge(50)}
       <div class="jauge-texte">${h ? `<div class="jauge-emoji">${h.emoji}</div><div class="nom">${h.texte}</div><div class="petit gris">${h.ph} % des actions montent</div>` : `<div class="petit gris">Humeur du marché : en attente du robot</div>`}</div></div>
     <div class="cockpit-phrase"><div class="etiquette">🤖 En une phrase</div><p>${esc(phraseDuJour(m, achats.length, mouv.length))}</p>
-      ${D.etat?.brief && D.etat?.brief_date === auj ? `<div class="petit gris">☀️ Brief de 9 h : ${esc(D.etat.brief)}</div>` : ""}
       <div class="petit gris">Dernière analyse : ${ilYa(D.etat?.derniere)}</div></div>
   </div>`;
 
@@ -417,12 +438,310 @@ PAGES.accueil = () => {
       <div class="duel-barre"><div style="width:${Math.max(4, Math.min(96, partMoi))}%"></div></div></a>`;
   }
 
+  html += carteAgendaAccueil();
+  const actuMoi = actusFiltrees(true).slice(0, 2);
+  if (actuMoi.length) html += `<div class="carte"><div class="ligne"><h3 style="margin:0">📰 L'actu de tes actions</h3><a class="petit" href="#actu">Tout voir ›</a></div>${actuMoi.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#actu/${esc(a.id)}"><div><div class="nom actu-mini">${esc(a.titre)}</div><div class="petit gris">${esc((THEMES_ACTU[a.theme] || THEMES_ACTU.autre)[0])} ${esc(a.source || "")}</div></div><span class="petit lime">💡</span></div>`).join("")}</div>`;
   // dernières alertes
   const dernieres = D.alertes.slice(0, 3);
   html += `<div class="carte"><div class="ligne"><h3 style="margin:0">Dernières alertes</h3><a class="petit" href="#alertes">Tout voir ›</a></div>
     ${dernieres.length ? dernieres.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}"><div><div class="nom">${a.type === "achat" ? (a.attention ? "⚠️" : "🟢") : "🟡"} ${esc(a.nom)}</div><div class="petit gris">${esc(dateFr(a.date))} · ${heure(a.ts)}</div></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>`).join("") : '<div class="vide petit">Pas encore d\'alerte.</div>'}</div>`;
   return html;
 };
+
+// ================================================================ Briefing du matin (30 secondes)
+const heureH = (t) => (t || "").replace(/^0/, "").replace(":", " h ");
+const briefingDuJour = () => D.briefing?.date === aujourdhui() ? D.briefing : null;
+function carteBriefingAccueil(heureP) {
+  const b = briefingDuJour();
+  const semaine = [1, 2, 3, 4, 5].includes(new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" })).getDay());
+  if (!b) {
+    if (!semaine || heureP >= 12) return "";
+    return `<div class="carte briefing-attente"><span class="briefing-meteo">☕</span><div><div class="etiquette">Briefing du matin</div><div class="petit gris">Le robot le prépare vers 8 h 30, avant l'ouverture de 9 h.</div></div></div>`;
+  }
+  if (heureP >= 13) {
+    return `<a class="carte lien briefing-mini" href="#briefing"><span>${esc(b.meteo)}</span><span class="petit">Relire le briefing de ${esc(heureH(b.heure))}</span><span class="petit gris">›</span></a>`;
+  }
+  const p = b.points?.[0];
+  return `<a class="carte lien briefing-carte" href="#briefing">
+    <div class="briefing-haut"><span class="briefing-meteo">${esc(b.meteo)}</span>
+      <div style="flex:1"><div class="etiquette">☀️ Briefing du matin · 30 s</div><div class="nom">${esc(b.meteo_txt)}</div></div>
+      <span class="pastille briefing-lire">▶ Lire</span></div>
+    ${p ? `<p class="briefing-extrait">${esc(p.ico)} ${esc(p.texte)}</p>` : ""}
+    <div class="briefing-monde">${(b.monde || []).slice(0, 4).map((m) => `<span><span class="petit">${esc(m.ico)} ${esc(m.nom)}</span> <b class="chiffre ${coul(m.var)}">${pct(m.var)}</b></span>`).join("")}</div>
+  </a>`;
+}
+PAGES.briefing = () => {
+  const b = D.briefing;
+  let html = `<p><a href="#accueil">‹ Accueil</a></p>`;
+  if (!b) return html + `<h1 class="titre-page">Briefing du matin</h1><div class="carte vide">Pas encore de briefing.<br>Le robot le prépare chaque jour de bourse vers 8 h 30, avant l'ouverture.</div>`;
+  const vieux = b.date !== aujourdhui();
+  html += `<div class="briefing-tete">
+      <div class="briefing-meteo grand">${esc(b.meteo)}</div>
+      <div><div class="etiquette">Briefing · ${esc(dateFr(b.date))} · ${esc(heureH(b.heure))}</div>
+        <h1 class="titre-page briefing-titre">${esc(b.meteo_txt)}</h1></div>
+    </div>
+    ${vieux ? `<p class="orange petit">C'est le dernier briefing préparé. Le prochain arrive le prochain jour de bourse, vers 8 h 30.</p>` : ""}
+    <div class="briefing-barre"><div></div></div>
+    <div class="btn-groupe" style="margin:0 0 14px"><button class="btn btn-petit" data-action="briefing-ecouter">${parleEnCours ? "⏹ Arrêter" : "🔊 Écouter (30 s)"}</button></div>
+    <div class="carte"><div class="etiquette">⚡ L'essentiel</div>
+      ${(b.points || []).map((p, i) => `<div class="briefing-point" style="--i:${i}"><span>${esc(p.ico)}</span><p>${esc(p.texte)}</p></div>`).join("")}</div>`;
+  if (b.monde?.length) {
+    html += `<div class="carte"><div class="etiquette">🌍 Les marchés du monde</div><div class="briefing-grille">
+      ${b.monde.map((m) => `<div class="briefing-indice"><div class="petit">${esc(m.ico)} ${esc(m.nom)}</div><div class="petit gris">${esc(m.info || "")}</div>
+        <div class="chiffre">${nb(m.prix, m.prix > 100 ? 0 : m.prix > 10 ? 2 : 4)}</div><div class="chiffre ${coul(m.var)}">${pct(m.var)}</div></div>`).join("")}
+    </div><p class="petit gris" style="margin:10px 0 0">New York ferme à 22 h (heure de Paris), Tokyo à 7 h 30 : c'est la « nuit » des marchés avant l'ouverture de Paris.</p></div>`;
+  }
+  if (b.agenda?.length) {
+    html += `<div class="carte"><div class="etiquette">📅 Aujourd'hui</div>${b.agenda.map((e) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(e.sym)}"><div><div class="nom">${esc(e.ico || "📅")} ${esc(e.nom)}</div><div class="petit gris">${esc(e.texte)}</div></div><span class="petit gris">›</span></div>`).join("")}</div>`;
+  }
+  if (b.actus?.length) {
+    html += `<div class="carte"><div class="etiquette">📰 L'actu à connaître</div>${b.actus.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#actu/${esc(a.id)}"><div><div class="nom">${esc(a.titre)}</div><div class="petit gris">${esc(a.source || "")}</div></div><span class="petit lime">💡 ›</span></div>`).join("")}</div>`;
+  }
+  if (b.alertes?.length) {
+    html += `<div class="carte"><div class="etiquette">🤖 Ce que le robot a vu</div>${b.alertes.map((a) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(a.sym)}"><div><div class="nom">${a.type === "achat" ? (a.attention ? "⚠️" : "🟢") : "🟡"} ${esc(a.nom)}</div><div class="petit gris">${esc(dateFr(a.date))} · ${a.type === "achat" ? "achat possible" : "gros mouvement"}</div></div><span class="chiffre ${coul(a.var)}">${pct(a.var)}</span></div>`).join("")}</div>`;
+  }
+  if (b.favoris?.length) {
+    html += `<div class="carte"><div class="etiquette">⭐ Tes actions suivies</div>${b.favoris.map((f) => `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(f.s)}"><div><div class="nom">${esc(f.n)}</div><div class="petit gris">${nb(f.prix)} ${dev(f.s)}</div></div><span class="chiffre ${coul(f.var)}">${pct(f.var)}</span></div>`).join("")}</div>`;
+  }
+  html += `<p class="petit gris centre">Ce briefing résume des chiffres publics. Ce n'est pas un conseil : c'est toi qui décides.</p>`;
+  return html;
+};
+let parleEnCours = false;
+function ecouterBriefing() {
+  if (!("speechSynthesis" in window)) { toast("Ton appareil ne sait pas lire à voix haute."); return; }
+  if (parleEnCours) { speechSynthesis.cancel(); parleEnCours = false; rendre(); return; }
+  const b = D.briefing;
+  if (!b) return;
+  const texte = [b.meteo_txt + ".", ...(b.points || []).map((p) => p.texte)].join(" ").replace(/\+/g, "plus ").replace(/−|-(?=\d)/g, "moins ").replace(/%/g, " pour cent");
+  const u = new SpeechSynthesisUtterance(texte);
+  u.lang = "fr-FR"; u.rate = 1.05;
+  const voix = speechSynthesis.getVoices().find((v) => v.lang?.startsWith("fr"));
+  if (voix) u.voice = voix;
+  u.onend = u.onerror = () => { parleEnCours = false; rendre(); };
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+  parleEnCours = true; rendre();
+}
+
+// ================================================================ Bips (historique des notifications)
+const msDe = (ts) => ts?.toMillis ? ts.toMillis() : ts?.toDate ? +ts.toDate() : 0;
+function nbBipsNonLus() {
+  const vu = D.moi.bips_vu || 0;
+  return D.bips.filter((b) => msDe(b.ts) > vu).length;
+}
+function majCloche() {
+  const el = $("#cloche-nb");
+  if (!el) return;
+  const n = D.moiOk ? nbBipsNonLus() : 0;
+  el.textContent = n > 9 ? "9+" : n;
+  el.classList.toggle("cache", !n);
+}
+const SORTES_BIP = { achat: ["🟢", "Achat possible"], mouvement: ["🟡", "Gros mouvement"], brief: ["☀️", "Briefing"], favori: ["⭐", "Action suivie"], calendrier: ["📅", "Calendrier"], actu: ["📰", "Actu"] };
+PAGES.bips = () => {
+  const vu = D.moi.bips_vu || 0;
+  const dernier = msDe(D.bips[0]?.ts);
+  if (dernier > vu) setTimeout(() => sauverMoi({ bips_vu: dernier }).catch(() => {}), 1500);
+  let html = `<h1 class="titre-page">Tes bips</h1><p class="sous-titre">Tout ce que le robot t'a envoyé, même si tu as raté la notification.</p>`;
+  if (!D.bips.length) return html + `<div class="carte vide">Pas encore de bip.<br>Le robot t'en enverra dès qu'il repère quelque chose.</div>`;
+  let jour = null;
+  html += D.bips.map((b) => {
+    const d = b.ts?.toDate ? b.ts.toDate().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" }) : "";
+    const tete = d !== jour ? ((jour = d), `<div class="etiquette" style="margin:16px 0 8px">${esc(dateFr(d))}</div>`) : "";
+    const [ico, nom] = SORTES_BIP[b.sorte] || ["🔔", "Bip"];
+    return tete + `<div class="carte lien bip ${msDe(b.ts) > vu ? "nouveau" : ""}" data-action="ouvrir" data-v="${esc(b.lien || "#alertes")}">
+      <div class="ligne"><span class="petit gris">${ico} ${esc(nom)} · ${heure(b.ts)}</span>${msDe(b.ts) > vu ? '<span class="pastille vert">nouveau</span>' : ""}</div>
+      <div class="nom" style="margin-top:4px">${esc(b.titre)}</div><div class="petit">${esc(b.texte)}</div></div>`;
+  }).join("");
+  return html;
+};
+
+// ================================================================ Calendrier des événements
+const EVT = {
+  resultats: ["📊", "Résultats", "L'entreprise publie ses comptes : combien elle a vendu et gagné. Si c'est mieux ou moins bien que prévu, l'action peut bouger fort (5 %, 10 %, parfois plus) le jour même. Beaucoup d'investisseurs évitent d'acheter juste avant."],
+  detachement: ["💶", "Dividende détaché", "C'est le jour où le dividende « sort » de l'action : le prix baisse d'environ le montant du dividende à l'ouverture. Ce n'est pas une mauvaise nouvelle, c'est mécanique. Pour toucher le dividende, il faut avoir l'action la veille au soir."],
+  paiement: ["💰", "Dividende versé", "L'argent du dividende arrive sur le compte des actionnaires. Le prix de l'action ne bouge pas pour ça (la baisse a eu lieu le jour du détachement)."],
+  bce: ["🏦", "Taux de la BCE", "La Banque centrale européenne décide de ses taux d'intérêt. S'ils baissent, emprunter coûte moins cher : c'est souvent bon pour la Bourse. S'ils montent, c'est l'inverse. Les banques sont les plus touchées."],
+  fed: ["🏦", "Taux de la Fed", "La banque centrale américaine décide de ses taux. Wall Street réagit le soir même (vers 20 h à Paris), et Paris le lendemain matin."],
+};
+function mesSymboles() {
+  const s = new Set((D.moi.favoris || []).map((f) => f.s));
+  (D.entrMoi?.positions || []).forEach((p) => s.add(p.sym));
+  return s;
+}
+function evenementsCal(tout = false) {
+  const ev = D.calendrier?.evenements || [];
+  const auj = aujourdhui();
+  const mes = mesSymboles();
+  return ev.filter((e) => e.date >= auj && (tout || mes.has(e.sym) || !e.sym));
+}
+const dansJours = (iso) => Math.round((new Date(iso + "T12:00:00") - new Date(aujourdhui() + "T12:00:00")) / 864e5);
+function quandEvt(iso) {
+  const n = dansJours(iso);
+  return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : `dans ${n} j`;
+}
+function ligneEvt(e) {
+  const [ico, nom] = EVT[e.type] || ["📅", e.type];
+  const mes = mesSymboles().has(e.sym);
+  const montant = e.montant ? ` · ${nb(e.montant)} ${dev(e.sym)} par action` : "";
+  return `<div class="liste-ligne evt ${mes ? "mien" : ""}" data-action="evt" data-v="${esc(e.type)}" data-s="${esc(e.sym)}" data-n="${esc(e.nom)}" data-d="${esc(e.date)}">
+    <div class="evt-ico">${ico}</div>
+    <div style="flex:1;min-width:0"><div class="nom">${esc(e.nom)}${mes ? ' <span class="lime">★</span>' : ""}</div><div class="petit gris">${esc(nom)}${e.estime ? " (date estimée)" : ""}${montant}</div></div>
+    <span class="pastille ${dansJours(e.date) <= 1 ? "orange" : ""}">${quandEvt(e.date)}</span></div>`;
+}
+function ongletsInfos(actif) {
+  const o = [["marche", "📈 Marché"], ["calendrier", "📅 Calendrier"], ["actu", "📰 Actu"]];
+  return `<div class="onglets-infos">${o.map(([k, t]) => `<a href="#${k}" class="${actif === k ? "actif" : ""}">${t}</a>`).join("")}</div>`;
+}
+PAGES.calendrier = () => {
+  const tout = etatUI.calTout;
+  let html = ongletsInfos("calendrier") + `<h1 class="titre-page">Calendrier</h1><p class="sous-titre">Les rendez-vous qui font bouger les actions : résultats, dividendes, banques centrales.</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      <button class="btn btn-petit ${!tout ? "actif" : ""}" data-action="cal-tout" data-v="0">⭐ Mes actions</button>
+      <button class="btn btn-petit ${tout ? "actif" : ""}" data-action="cal-tout" data-v="1">Toutes les actions</button></div>`;
+  if (!D.calendrier) return html + `<div class="carte vide">Le calendrier n'est pas encore prêt.<br>Le robot le prépare chaque jour de bourse vers 8 h 30.</div>`;
+  const ev = evenementsCal(tout).filter((e) => dansJours(e.date) <= (tout ? 45 : 90));
+  if (!ev.length) return html + `<div class="carte vide">Aucun rendez-vous connu pour tes actions dans les 3 prochains mois.<br><button class="btn btn-petit" data-action="cal-tout" data-v="1" style="margin-top:10px">Voir toutes les actions</button></div>`;
+  // regrouper par semaine
+  const titreSemaine = (iso) => {
+    const n = dansJours(iso), j = (new Date(aujourdhui() + "T12:00:00").getDay() + 6) % 7;
+    if (n < 7 - j) return "Cette semaine";
+    if (n < 14 - j) return "Semaine prochaine";
+    return new Date(iso + "T12:00:00").toLocaleDateString("fr-FR", { month: "long", year: "numeric" }).replace(/^./, (c) => c.toUpperCase());
+  };
+  let groupe = null, jour = null;
+  html += ev.map((e) => {
+    let tete = "";
+    const g = titreSemaine(e.date);
+    if (g !== groupe) { tete += `${groupe ? "</div>" : ""}<div class="etiquette" style="margin:18px 0 8px">${esc(g)}</div><div class="carte">`; groupe = g; jour = null; }
+    if (e.date !== jour) { tete += `<div class="evt-jour">${esc(dateFr(e.date))}</div>`; jour = e.date; }
+    return tete + ligneEvt(e);
+  }).join("") + "</div>";
+  html += `<p class="petit gris">Dates publiées par les entreprises (via Yahoo Finance) : elles peuvent encore changer. Mis à jour ${ilYa(D.calendrier.maj)}.</p>`;
+  return html;
+};
+function fenetreEvt(type, sym, nom, date) {
+  const [ico, titre, texte] = EVT[type] || ["📅", "Événement", ""];
+  ouvrirFenetre(`<h3>${ico} ${esc(titre)} · ${esc(nom)}</h3>
+    <p class="petit gris">${esc(dateFr(date))} (${quandEvt(date)})</p>
+    <p class="explique-phrase">${esc(texte)}</p>
+    ${type === "resultats" ? `<div class="explique-point"><span>🤖</span><div>Le robot de ta stratégie ne tient pas compte des résultats. Si une alerte d'achat tombe juste avant, prudence : la réaction peut être violente dans les deux sens.</div></div>` : ""}
+    <div class="btn-groupe">${sym ? `<button class="btn" data-action="ouvrir" data-v="#fiche/${esc(sym)}" data-fermer>📈 Voir la fiche</button>` : ""}<button class="btn btn-lime" data-fermer>J'ai compris</button></div>`);
+}
+function carteAgendaAccueil() {
+  const ev = evenementsCal(false).filter((e) => dansJours(e.date) <= 7);
+  if (!ev.length) return "";
+  return `<div class="carte"><div class="ligne"><h3 style="margin:0">📅 Cette semaine</h3><a class="petit" href="#calendrier">Calendrier ›</a></div>${ev.slice(0, 4).map(ligneEvt).join("")}</div>`;
+}
+
+// ================================================================ Explique-moi l'actu
+// [icône, nom du thème, ce que ça veut dire, effet si bonne nouvelle, effet si mauvaise, effet si on ne sait pas]
+const THEMES_ACTU = {
+  resultats: ["📊", "Résultats", "L'entreprise a publié ses comptes : combien elle a vendu et combien elle a gagné.", "Des chiffres meilleurs que prévu font souvent monter l'action.", "Des chiffres décevants font souvent baisser l'action, parfois fort.", "Ce qui compte, ce n'est pas le chiffre lui-même mais la comparaison avec ce que les analystes attendaient."],
+  previsions: ["🔮", "Prévisions", "L'entreprise a changé ce qu'elle pense gagner dans les mois qui viennent.", "Relever ses objectifs est un signal de confiance : l'action monte souvent.", "Baisser ses objectifs (un « avertissement ») fait presque toujours chuter l'action.", "La Bourse regarde l'avenir : les prévisions comptent souvent plus que les résultats passés."],
+  recommandation: ["🧐", "Avis d'analyste", "Une banque ou un bureau d'analyse donne son avis sur l'action (acheter, garder, vendre) et un « objectif de cours ».", "Un avis plus positif peut faire monter l'action, surtout le jour même.", "Un avis plus négatif peut faire baisser l'action, surtout le jour même.", "C'est un avis, pas une vérité : l'effet dure rarement longtemps."],
+  dividende: ["💶", "Dividende", "L'entreprise reverse une partie de ses bénéfices aux actionnaires (dividende) ou rachète ses propres actions.", "Un dividende en hausse ou un rachat d'actions est en général bien vu.", "Un dividende réduit ou supprimé est un mauvais signal.", "Le jour du détachement, le prix baisse mécaniquement du montant du dividende."],
+  acquisition: ["🤝", "Rachat d'entreprise", "Une entreprise en achète une autre, fusionne, ou vend une de ses activités.", "Le marché pense que l'opération est une bonne affaire.", "Le marché trouve l'opération trop chère ou risquée.", "En général, l'action de l'entreprise rachetée monte ; celle de l'acheteuse baisse un peu car elle paie cher."],
+  contrat: ["📝", "Contrat", "L'entreprise a gagné une commande ou un contrat.", "Un gros contrat, c'est du chiffre d'affaires en plus : plutôt bon pour l'action.", "Un contrat perdu ou annulé pèse sur l'action.", "L'effet dépend de la taille du contrat par rapport à l'entreprise."],
+  justice: ["⚖️", "Justice", "L'entreprise est visée par une enquête, une amende ou un procès.", "Une affaire qui se termine bien retire un risque : l'action peut remonter.", "Une amende ou une enquête fait peur aux investisseurs : l'action peut baisser.", "Tant qu'on ne connaît pas l'issue, l'incertitude pèse un peu."],
+  taux: ["🏦", "Taux d'intérêt", "Les banques centrales (BCE en Europe, Fed aux États-Unis) fixent le prix de l'argent emprunté.", "Des taux qui baissent rendent les crédits moins chers : c'est en général bon pour la Bourse, surtout l'immobilier.", "Des taux qui montent (ou restent hauts) freinent l'économie : pas bon pour la Bourse, sauf parfois pour les banques.", "Les marchés guettent chaque mot des banquiers centraux : une phrase peut tout faire bouger."],
+  inflation: ["🛒", "Inflation", "L'inflation, c'est la hausse des prix dans les magasins.", "Une inflation qui ralentit permet aux banques centrales de baisser les taux : plutôt bon pour la Bourse.", "Une inflation qui accélère pousse les taux à rester hauts : plutôt mauvais pour la Bourse.", "Les banques centrales visent environ 2 % d'inflation par an."],
+  petrole: ["🛢️", "Pétrole", "Le prix du baril de pétrole a bougé.", "Un pétrole plus cher aide les pétroliers, mais coûte cher aux compagnies aériennes, aux transporteurs et aux chimistes.", "Un pétrole moins cher pèse sur les pétroliers, mais aide les compagnies aériennes et les consommateurs.", "Le pétrole influence l'inflation, donc aussi les taux d'intérêt."],
+  douanes: ["🚧", "Droits de douane", "Des taxes sur les produits importés entre pays (souvent entre les États-Unis, l'Europe et la Chine).", "Moins de taxes, c'est bon pour les entreprises qui exportent beaucoup.", "Plus de taxes, c'est mauvais pour les entreprises qui exportent beaucoup : luxe, voitures, spiritueux, avions.", "Ces annonces changent souvent : la Bourse réagit fort puis se calme."],
+  chine: ["🇨🇳", "Chine", "Une nouvelle sur l'économie chinoise, très importante pour beaucoup d'entreprises françaises.", "Une Chine qui va mieux achète plus : bon pour le luxe, l'automobile, les spiritueux.", "Une Chine qui ralentit achète moins : mauvais pour le luxe, l'automobile, les spiritueux.", "Le luxe français fait une grosse partie de ses ventes avec les clients chinois."],
+  social: ["✊", "Social", "Grève, plan social ou suppressions de postes.", "Un accord qui met fin à une grève rassure.", "Une grève coûte de l'argent à l'entreprise ; un plan social montre souvent des difficultés.", "Parfois, la Bourse voit les économies de coûts d'un plan social d'un bon œil."],
+  tech: ["🤖", "Tech et IA", "Une nouvelle sur l'intelligence artificielle, les puces ou le numérique.", "L'engouement pour l'IA fait monter les fabricants de puces et les géants du numérique.", "Un doute sur l'IA peut faire chuter fort les actions tech, qui sont chères.", "Les actions tech bougent souvent plus fort que les autres, dans les deux sens."],
+  geopolitique: ["🌐", "Géopolitique", "Une tension entre pays (guerre, conflit, sanctions).", "Une détente rassure les marchés.", "Les conflits font peur : la Bourse baisse souvent, le pétrole et l'or montent, la défense monte.", "Souvent, le choc en Bourse est court si le conflit ne s'étend pas."],
+  politique: ["🏛️", "Politique", "Une nouvelle politique (gouvernement, budget, élections).", "Plus de stabilité rassure les investisseurs.", "L'incertitude politique en France pèse surtout sur les banques françaises.", "La Bourse n'aime pas l'incertitude, mais l'effet est souvent limité."],
+  notation: ["🅰️", "Note d'un pays", "Une agence (Moody's, Fitch, S&P) note la capacité d'un pays ou d'une entreprise à rembourser ses dettes.", "Une meilleure note fait baisser le coût des emprunts.", "Une note abaissée fait monter les taux d'emprunt : les banques sont les plus touchées.", "Ces notes sont souvent déjà anticipées par les marchés."],
+  autre: ["📰", "Actualité", "Une nouvelle sur l'économie ou les entreprises.", "La nouvelle semble plutôt positive.", "La nouvelle semble plutôt négative.", "L'effet sur les actions n'est pas clair."],
+};
+// thème → secteurs touchés : [mots du secteur, facteur, raison]. Effet = facteur × sens de la nouvelle (ou défaut).
+const SECTEURS_ACTU = {
+  taux: { defaut: 0, s: [[["immobilier", "centres commerciaux"], 1, "l'immobilier vit du crédit"], [["banque"], -0.5, "les banques gagnent sur l'écart des taux"]] },
+  inflation: { defaut: -1, s: [[["immobilier", "centres commerciaux"], 1, "sensible aux taux d'intérêt"]] },
+  petrole: { defaut: 0, s: [[["petrole", "energie"], 1, "vend du pétrole ou du gaz"], [["transport aerien", "automobile", "chimie"], -1, "le carburant est un gros coût"]] },
+  douanes: { defaut: -1, s: [[["luxe", "automobile", "spiritueux", "aeronautique", "vins"], 1, "exporte beaucoup"]] },
+  chine: { defaut: 0, s: [[["luxe", "automobile", "spiritueux", "vins", "semi-conducteurs"], 1, "vend beaucoup en Chine"]] },
+  tech: { defaut: 0, s: [[["puces", "semi-conducteurs", "logiciels", "informatique"], 1, "dans le secteur tech"]] },
+  geopolitique: { defaut: -1, s: [[["defense"], -1, "les conflits font monter les budgets militaires"], [["transport aerien", "hotellerie", "aeroports"], 1, "le tourisme souffre des tensions"], [["petrole"], -1, "le pétrole monte avec les tensions"]] },
+  politique: { defaut: -1, s: [[["banque"], 1, "les banques françaises y sont sensibles"]] },
+  notation: { defaut: -1, s: [[["banque"], 1, "les banques détiennent beaucoup de dette publique"]] },
+  social: { defaut: -1, s: [[["transport aerien", "aeroports"], 1, "les grèves clouent les avions au sol"]] },
+};
+const sansAccents = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+function nomAction(sym) {
+  return (D.moi.favoris || []).find((f) => f.s === sym)?.n || D.univers.find((x) => x.s === sym)?.n || (D.entrMoi?.positions || []).find((p) => p.sym === sym)?.nom || sym;
+}
+function effetsActu(a) {
+  const mes = mesSymboles();
+  const out = [];
+  (a.syms || []).filter((s) => mes.has(s)).forEach((s) => out.push({ sym: s, e: a.sens, pourquoi: "elle est directement citée" }));
+  const regle = SECTEURS_ACTU[a.theme];
+  if (regle) {
+    const sens = a.sens || regle.defaut;
+    mes.forEach((s) => {
+      if (out.some((o) => o.sym === s)) return;
+      const sect = sansAccents(RESUMES[s]?.[0]);
+      if (!sect) return;
+      for (const [mots, f, pourquoi] of regle.s) {
+        if (mots.some((m) => sect.includes(m))) { out.push({ sym: s, e: Math.sign(f * sens), pourquoi: `${RESUMES[s][0].replace(/^\S+\s/, "")} : ${pourquoi}` }); break; }
+      }
+    });
+  }
+  return out;
+}
+function actusFiltrees(miennes) {
+  const l = D.actus?.liste || [];
+  if (!miennes) return l;
+  const mes = mesSymboles();
+  return l.filter((a) => (a.syms || []).some((s) => mes.has(s)) || effetsActu(a).length);
+}
+const FLECHE = (e) => e > 0 ? ['<span class="vert">↗</span>', "peut faire monter"] : e < 0 ? ['<span class="rouge">↘</span>', "peut faire baisser"] : ['<span class="gris">↔</span>', "effet incertain sur"];
+function carteActu(a) {
+  const [ico, theme] = THEMES_ACTU[a.theme] || THEMES_ACTU.autre;
+  const eff = effetsActu(a);
+  const quand = a.ts ? ilYa({ toDate: () => new Date(a.ts) }) : "";
+  return `<a class="carte lien actu ${eff.length ? "mienne" : ""}" href="#actu/${esc(a.id)}">
+    <div class="ligne"><span class="pastille">${ico} ${esc(theme)}</span><span class="petit gris">${esc(quand)}</span></div>
+    <div class="nom actu-titre">${esc(a.titre)}</div>
+    <div class="ligne"><span class="petit gris">${esc(a.source || "")}</span>${eff.length ? `<span class="petit">${eff.slice(0, 2).map((o) => `${FLECHE(o.e)[0]} ${esc(nomAction(o.sym))}`).join(" · ")}</span>` : ""}</div>
+    <div class="actu-bouton">💡 Explique-moi</div></a>`;
+}
+PAGES.actu = (id) => {
+  if (id) return pageUneActu(id);
+  const miennes = etatUI.actuMiennes ?? true;
+  let html = ongletsInfos("actu") + `<h1 class="titre-page">Explique-moi l'actu</h1><p class="sous-titre">Les nouvelles qui comptent, expliquées simplement, avec leur effet possible sur tes actions.</p>
+    <div class="btn-groupe" style="margin-bottom:14px">
+      <button class="btn btn-petit ${miennes ? "actif" : ""}" data-action="actu-filtre" data-v="1">⭐ Pour mes actions</button>
+      <button class="btn btn-petit ${!miennes ? "actif" : ""}" data-action="actu-filtre" data-v="0">Toute l'actu</button></div>`;
+  if (!D.actus) return html + `<div class="carte vide">Pas encore d'actualités.<br>Le robot les lit le matin vers 8 h 30, puis toutes les 90 minutes pendant la séance.</div>`;
+  const l = actusFiltrees(miennes);
+  if (!l.length) return html + `<div class="carte vide">Rien d'important sur tes actions en ce moment. 😌<br><button class="btn btn-petit" data-action="actu-filtre" data-v="0" style="margin-top:10px">Voir toute l'actu</button></div>`;
+  return html + l.slice(0, 25).map(carteActu).join("") + `<p class="petit gris">Titres de Google Actualités, mis à jour ${ilYa(D.actus.maj)}. Les explications sont générées automatiquement à partir du titre : lis l'article pour les détails.</p>`;
+};
+function pageUneActu(id) {
+  const a = (D.actus?.liste || []).find((x) => x.id === id);
+  let html = `<p><a href="javascript:history.back()">‹ Retour</a></p>`;
+  if (!a) return html + `<div class="carte vide">Cette nouvelle n'est plus dans la liste (elle date de plus de 2 jours).<br><a href="#actu">Voir l'actu du moment ›</a></div>`;
+  const [ico, theme, quoi, bon, mauvais, neutre] = THEMES_ACTU[a.theme] || THEMES_ACTU.autre;
+  const eff = effetsActu(a);
+  const autres = (a.syms || []).filter((s) => !eff.some((o) => o.sym === s));
+  html += `<div class="etiquette">${ico} ${esc(theme)} · ${esc(a.source || "")}</div>
+    <h1 class="actu-grand-titre">${esc(a.titre)}</h1>
+    <div class="carte explique-actu"><div class="explique-tete">💡 Ce que ça veut dire</div>
+      <p class="explique-phrase">${esc(quoi)}</p>
+      <div class="explique-point"><span>${a.theme === "petrole" ? (a.sens > 0 ? "📈" : a.sens < 0 ? "📉" : "🤔") : a.sens > 0 ? "🙂" : a.sens < 0 ? "😟" : "🤔"}</span><div>${a.theme === "petrole" ? (a.sens > 0 ? "Le pétrole <b>monte</b>. " + esc(bon) : a.sens < 0 ? "Le pétrole <b>baisse</b>. " + esc(mauvais) : esc(neutre)) : a.sens > 0 ? "La nouvelle a l'air <b>plutôt bonne</b>. " + esc(bon) : a.sens < 0 ? "La nouvelle a l'air <b>plutôt mauvaise</b>. " + esc(mauvais) : esc(neutre)}</div></div>
+      ${a.sens !== 0 ? `<div class="explique-point"><span>📖</span><div>${esc(neutre)}</div></div>` : ""}
+    </div>
+    <div class="carte"><div class="etiquette">📈 Effet possible sur tes actions</div>
+      ${eff.length ? eff.map((o) => { const [f, t] = FLECHE(o.e); return `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(o.sym)}"><div class="effet-fleche">${f}</div><div style="flex:1"><div class="nom">${esc(nomAction(o.sym))}</div><div class="petit gris">${t} cette action · ${esc(o.pourquoi)}</div></div><span class="petit gris">›</span></div>`; }).join("")
+        : `<p class="gris" style="margin:8px 0 0">Aucune de tes actions suivies ou de ton entraînement n'est directement concernée.</p>`}
+      ${autres.length ? `<p class="petit gris" style="margin:10px 0 0">Aussi citée${autres.length > 1 ? "s" : ""} : ${autres.map((s) => `<a href="#fiche/${esc(s)}">${esc(nomAction(s))}</a>`).join(", ")}</p>` : ""}
+    </div>
+    <p class="petit orange">⚠️ C'est une explication automatique à partir du titre, pas une certitude ni un conseil. Le marché peut réagir autrement, surtout si la nouvelle était déjà attendue.</p>
+    <div class="btn-groupe"><a class="btn btn-lime" href="${esc(a.lien)}" target="_blank" rel="noopener">📰 Lire l'article</a><a class="btn" href="#actu">Toute l'actu</a></div>`;
+  return html;
+}
 
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {
@@ -525,7 +844,7 @@ function fenetreExplication(cle) {
 // ================================================================ PAGE : Marché du jour
 PAGES.marche = () => {
   const m = D.marche;
-  let html = `<h1 class="titre-page">Marché du jour</h1><p class="sous-titre">Bourse de Paris · mis à jour ${ilYa(m?.maj)} · cours avec ~15 min de retard</p>`;
+  let html = ongletsInfos("marche") + `<h1 class="titre-page">Marché du jour</h1><p class="sous-titre">Bourse de Paris · mis à jour ${ilYa(m?.maj)} · cours avec ~15 min de retard</p>`;
   if (!m) return html + `<div class="carte vide">Pas encore de données. Le robot les ajoutera à son prochain passage pendant la séance.</div>`;
   const c = m.cac;
   if (c) {
@@ -552,10 +871,12 @@ PAGES.marche = () => {
 };
 
 // ================================================================ PAGE : Entreprises suivies
+const seuilDe = (f) => f.seuil ?? SEUIL_FAVORI;
 PAGES.suivies = () => {
   const fav = D.moi.favoris || [];
-  let html = `<h1 class="titre-page">Entreprises suivies</h1><p class="sous-titre">Le robot les surveille en plus de sa liste et te prévient s'il y a un signal.</p>
-    <div class="carte"><label class="etiquette" for="recherche-suivies">Ajouter une entreprise</label>
+  const auj = aujourdhui();
+  let html = `<h1 class="titre-page">Entreprises suivies</h1><p class="sous-titre">Le robot les surveille et te bipe si l'une bouge plus que ton seuil d'alerte (🔔).</p>`;
+  const recherche = `<div class="carte"><label class="etiquette" for="recherche-suivies">Ajouter une entreprise</label>
       <input id="recherche-suivies" class="champ" placeholder="Nom ou symbole (ex. Airbus, MC.PA)" autocomplete="off" value="${esc(etatUI["recherche-suivies"] || "")}">
       <div id="recherche-suivies-res" class="resultats">${resultatsRecherche(etatUI["recherche-suivies"] || "", "suivre")}</div>
       <details style="margin-top:10px"><summary class="petit gris">Elle n'est pas dans la liste ?</summary>
@@ -564,19 +885,50 @@ PAGES.suivies = () => {
         <input id="nom-perso" class="champ" style="flex:1;min-width:140px" placeholder="Nom (facultatif)" autocomplete="off">
         <button class="btn" data-action="ajouter-symbole">Ajouter</button></div>
       </details></div>`;
-  if (!fav.length) return html + `<div class="carte vide">Tu ne suis encore aucune entreprise. Cherche-en une ci-dessus.</div>`;
+  if (!fav.length) return html + recherche + `<div class="carte vide">Tu ne suis encore aucune entreprise. Cherche-en une ci-dessus.</div>`;
+  // qui a dépassé son seuil aujourd'hui ?
+  const fortes = fav.filter((f) => { const c = D.cours[f.s]; return seuilDe(f) && c?.var != null && c.date === auj && Math.abs(c.var) >= seuilDe(f); });
+  if (fortes.length) {
+    html += `<div class="carte fav-alerte"><div class="etiquette">⚡ Aujourd'hui</div><p style="margin:6px 0 0">${fortes.length > 1 ? `<b>${fortes.length} de tes actions</b> bougent plus que ton seuil :` : "Une de tes actions bouge plus que ton seuil :"} ${fortes.map((f) => `<a href="#fiche/${esc(f.s)}"><b>${esc(f.n)}</b> <span class="${coul(D.cours[f.s].var)}">${pct(D.cours[f.s].var)}</span></a>`).join(", ")}.</p></div>`;
+  } else {
+    html += `<div class="carte fav-calme"><span>😌</span><div class="petit">Aucune de tes actions suivies n'a dépassé son seuil aujourd'hui.</div></div>`;
+  }
   html += `<div class="carte">` + fav.map((f) => {
     const c = D.cours[f.s];
-    let etat = '<span class="petit gris">en attente du robot…</span>';
-    if (c?.erreur) etat = '<span class="petit rouge">symbole introuvable</span>';
+    const seuil = seuilDe(f);
+    let droite = '<span class="petit gris">en attente du robot…</span>', jaugeV = "";
+    if (c?.erreur) droite = '<span class="petit rouge">symbole introuvable</span>';
     else if (c?.prix != null) {
-      const sig = c.bas && c.prix < c.bas ? '<span class="pastille vert">🟢 signal</span>' : c.rsi != null && c.rsi < 30 ? '<span class="pastille orange">survente</span>' : "";
-      etat = `${sig} <span class="chiffre">${nb(c.prix)} ${c.devise || dev(f.s)}</span> <span class="chiffre ${coul(c.var)}">${pct(c.var)}</span>`;
+      const sig = c.bas && c.prix < c.bas ? '<span class="pastille vert">🟢 signal</span> ' : c.rsi != null && c.rsi < 30 ? '<span class="pastille orange">survente</span> ' : "";
+      droite = `${sig}<div class="chiffre">${nb(c.prix)} ${c.devise || dev(f.s)}</div><div class="chiffre ${coul(c.var)}">${pct(c.var)}</div>`;
+      if (seuil) {
+        const r = Math.min(1, Math.abs(c.var || 0) / seuil);
+        jaugeV = `<div class="fav-jauge ${r >= 1 ? "plein" : ""}" title="Variation par rapport à ton seuil"><div class="${c.var >= 0 ? "h" : "b"}" style="width:${Math.round(r * 100)}%"></div></div>`;
+      }
     }
-    return `<div class="liste-ligne" data-action="ouvrir" data-v="#fiche/${esc(f.s)}"><div><div class="nom">${esc(f.n)}</div><div class="petit gris">${esc(f.s)}</div></div><div style="text-align:right">${etat}</div></div>`;
-  }).join("") + `</div>`;
+    return `<div class="liste-ligne fav-ligne"><div data-action="ouvrir" data-v="#fiche/${esc(f.s)}" style="flex:1;min-width:0"><div class="nom">${esc(f.n)}</div><div class="petit gris">${esc(f.s)}</div>${jaugeV}</div>
+      <button class="btn btn-petit fav-seuil ${seuil ? "" : "eteint"}" data-action="seuil-favori" data-v="${esc(f.s)}" aria-label="Seuil d'alerte">${seuil ? `🔔 ±${nb(seuil, 0)} %` : "🔕"}</button>
+      <div style="text-align:right;min-width:86px" data-action="ouvrir" data-v="#fiche/${esc(f.s)}">${droite}</div></div>`;
+  }).join("") + `</div><p class="petit gris">🔔 = ton seuil d'alerte. Le robot te bipe quand l'action monte ou baisse plus que ça dans la journée, puis à chaque palier (3 %, 6 %, 9 %…). Touche-le pour le changer.</p>` + recherche;
   return html;
 };
+function fenetreSeuil(sym) {
+  const f = (D.moi.favoris || []).find((x) => x.s === sym);
+  if (!f) return;
+  const actuel = seuilDe(f);
+  ouvrirFenetre(`<h3>🔔 Alerte pour ${esc(f.n)}</h3>
+    <p>Le robot te bipe si ${esc(f.n)} monte ou baisse de plus de…</p>
+    <div class="seuils">${[2, 3, 5, 8, 10].map((v) => `<button class="btn ${actuel === v ? "btn-lime" : ""}" data-action="choisir-seuil" data-v="${esc(sym)}" data-seuil="${v}">±${v} %</button>`).join("")}
+      <button class="btn ${!actuel ? "btn-lime" : ""}" data-action="choisir-seuil" data-v="${esc(sym)}" data-seuil="0">🔕 Jamais</button></div>
+    <p class="petit gris">Repère : une grande entreprise bouge en général de moins de 2 % par jour. ±3 % est un bon réglage pour commencer ; ±5 % ou plus pour les petites actions qui bougent beaucoup.</p>
+    <div class="btn-groupe"><button class="btn" data-fermer>Fermer</button></div>`);
+}
+async function choisirSeuil(sym, v) {
+  const fav = (D.moi.favoris || []).map((f) => f.s === sym ? { ...f, seuil: v } : f);
+  await sauverMoi({ favoris: fav });
+  fermerFenetre();
+  toast(v ? `🔔 Alerte à ±${v} %` : "🔕 Plus d'alerte pour cette action");
+}
 async function basculerFavori(sym, nom) {
   const fav = [...(D.moi.favoris || [])];
   const i = fav.findIndex((f) => f.s === sym);
@@ -602,7 +954,7 @@ PAGES.fiche = (sym) => {
     <div class="btn-groupe" style="margin-bottom:14px">
       <button class="btn ${suivie ? "actif" : ""}" data-action="suivre" data-v="${esc(sym)}" data-n="${esc(nom)}">${suivie ? "★ Suivie" : "☆ Suivre"}</button>
       <button class="btn btn-lime" data-action="acheter" data-v="${esc(sym)}" data-n="${esc(nom)}">🛒 Acheter en fictif</button>
-    </div>${carteResume(sym, nom)}`;
+    </div>${carteResume(sym, nom)}${(() => { const ev = (D.calendrier?.evenements || []).filter((e) => e.sym === sym && e.date >= aujourdhui()); return ev.length ? `<div class="carte"><div class="etiquette">📅 Prochains rendez-vous</div>${ev.slice(0, 3).map(ligneEvt).join("")}</div>` : ""; })()}`;
   if (!c) return html + `<div class="carte vide">Chargement…</div>`;
   if (c.manquant || c.erreur || c.prix == null) return html + `<div class="carte vide">Pas encore de données pour cette action.<br>Le robot les ajoutera à son prochain passage si tu la suis.</div>`;
   const d = c.devise || dev(sym);
@@ -1168,6 +1520,8 @@ function bandeauPleinEcran() {
   return `<div class="carte bandeau-installer"><div class="ligne"><b>📱 Pour avoir BipBourse en plein écran</b><button class="btn btn-petit" data-action="fermer-bandeau" aria-label="Fermer">✕</button></div>
     <p class="petit" style="margin:6px 0 0">Tu es dans Safari, qui garde ses barres. Installe l'appli : touche <b>Partager</b> (le carré avec la flèche ↑), puis <b>Sur l'écran d'accueil</b>, vérifie que <b>« Ouvrir comme app Web »</b> est activé, puis <b>Ajouter</b>. Ouvre ensuite BipBourse depuis sa nouvelle icône.</p></div>`;
 }
+const etapeNotif = (ok, texte, aide) => `<div class="etape-notif ${ok ? "ok" : ""}"><span>${ok ? "✅" : "○"}</span><div>${esc(texte)}${aide ? `<div class="petit gris">${esc(aide)}</div>` : ""}</div></div>`;
+const NOTIF_SORTES = [["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["favori", "⭐ Mes actions suivies qui bougent fort"], ["calendrier", "📅 Résultats et dividendes de mes actions (le matin)"], ["actu", "📰 Une nouvelle importante sur mes actions"], ["brief", "☀️ Briefing du matin (vers 8 h 30)"]];
 const installee = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 PAGES.reglages = () => {
   const n = { ...NOTIF_DEFAUT, ...(D.moi.notif || {}) };
@@ -1178,11 +1532,22 @@ PAGES.reglages = () => {
   else if (perm === "denied") etatNotif = `<p class="rouge">Les notifications sont bloquées. ${estIOS ? "Va dans Réglages de l'iPhone → Notifications → BipBourse, et active-les." : "Autorise-les dans les réglages du site de ton navigateur (le cadenas à côté de l'adresse)."}</p>`;
   else if (perm === "absent") etatNotif = `<p class="gris">Ce navigateur ne sait pas recevoir de notifications.</p>`;
   else etatNotif = `<button class="btn btn-lime" data-action="notifs">🔔 Activer les notifications</button>`;
+  const nbApp = D.etat?.appareils ? (D.etat.appareils[PID] || 0) : null;
   return `<h1 class="titre-page">Réglages</h1><p class="sous-titre">Connecté avec ${esc(D.utilisateur?.email)} · version ${VERSION_APPLI} · ${installee() ? "appli installée (plein écran)" : "ouverte dans le navigateur"}</p>
     ${carteThemes()}
-    <div class="carte"><h3>🔔 Notifications</h3>${etatNotif}
+    <div class="carte"><h3>🔔 Notifications sur cet appareil</h3>
+      <div class="etapes-notif">
+        ${etapeNotif(!estIOS || installee(), "BipBourse installée sur l'écran d'accueil", estIOS ? "Obligatoire sur iPhone" : "Pas nécessaire sur ordinateur")}
+        ${etapeNotif(perm === "granted", "Notifications autorisées", perm === "denied" ? "Bloquées" : "")}
+        ${etapeNotif(perm === "granted" && !!localStorage.getItem("bip-appareil"), "Appareil enregistré auprès du robot", "")}
+      </div>
+      ${etatNotif}
+      ${nbApp != null ? `<p class="petit gris" style="margin:10px 0 0">📱 ${nbApp} appareil${nbApp > 1 ? "s reçoivent" : " reçoit"} tes bips (compté au dernier passage du robot).</p>` : ""}
       <div class="separateur"></div>
-      ${[["achat", "🟢 Alertes d'achat"], ["mouvement", "🟡 Gros mouvements (plus de 5 %)"], ["brief", "☀️ Brief du matin (vers 9 h 05)"]].map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+      <div class="etiquette" style="margin-bottom:4px">Ce que tu veux recevoir</div>
+      ${NOTIF_SORTES.map(([k, t]) => `<label class="interrupteur"><span>${t}</span><input type="checkbox" data-notif="${k}" ${n[k] ? "checked" : ""}></label>`).join("")}
+      <p class="texte-aide">Le robot regarde toutes les 30 minutes de 9 h à 17 h 45 (et le soir pour les actions américaines). Il bipe même quand l'appli est fermée.</p>
+      <a class="btn btn-petit" href="#bips">🔔 Voir tous mes bips</a>
     </div>
     <div class="carte"><h3>🤖 Le robot</h3>
       <div class="ligne"><span class="gris">Dernière analyse</span><span>${ilYa(D.etat?.derniere)}</span></div>
@@ -1197,6 +1562,27 @@ PAGES.reglages = () => {
 async function enregistrementSW() {
   return navigator.serviceWorker.register("./firebase-messaging-sw.js", { scope: "./" });
 }
+// À chaque ouverture : vérifie que l'adresse de notification de cet appareil est toujours la bonne
+// (l'iPhone la change parfois ; sans ça, les bips n'arriveraient plus).
+async function rafraichirJeton(reg) {
+  await navigator.serviceWorker.ready;
+  const token = await getToken(getMessaging(app), { vapidKey: CLE_WEB_PUSH, serviceWorkerRegistration: reg });
+  if (!token) return;
+  if (localStorage.getItem("bip-jeton") === token && localStorage.getItem("bip-appareil")) return;
+  await enregistrerAppareil(token);
+}
+async function enregistrerAppareil(token) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  const ancien = localStorage.getItem("bip-appareil");
+  await setDoc(doc(db, "appareils", id), {
+    token, cree: serverTimestamp(), profil: PID,
+    appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
+  });
+  if (ancien && ancien !== id) deleteDoc(doc(db, "appareils", ancien)).catch(() => {});
+  localStorage.setItem("bip-appareil", id);
+  localStorage.setItem("bip-jeton", token);
+}
 async function activerNotifications() {
   if (!(await isSupported())) { toast("Cet appareil ne gère pas les notifications web."); return; }
   const perm = await Notification.requestPermission();
@@ -1205,13 +1591,7 @@ async function activerNotifications() {
   await navigator.serviceWorker.ready;
   const token = await getToken(getMessaging(app), { vapidKey: CLE_WEB_PUSH, serviceWorkerRegistration: reg });
   if (!token) { toast("Impossible d'obtenir l'adresse de notification."); return; }
-  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  const id = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-  await setDoc(doc(db, "appareils", id), {
-    token, cree: serverTimestamp(), profil: PID,
-    appareil: estIOS ? (installee() ? "iPhone (appli)" : "iPhone (Safari)") : (navigator.userAgentData?.platform || navigator.platform || "Ordinateur"),
-  });
-  localStorage.setItem("bip-appareil", id);
+  await enregistrerAppareil(token);
   toast("✅ Notifications activées sur cet appareil");
   rendre();
 }
@@ -1223,7 +1603,10 @@ async function testerNotification() {
 async function preparerMessagesPremierPlan() {
   try {
     if (!(await isSupported())) return;
-    if (Notification.permission === "granted") await enregistrementSW();
+    if (Notification.permission === "granted") {
+      const reg = await enregistrementSW();
+      rafraichirJeton(reg).catch((e) => console.warn(e));
+    }
     onMessage(getMessaging(app), (m) => {
       const t = m.notification?.title || m.data?.titre || "BipBourse";
       const b = m.notification?.body || m.data?.texte || "";
