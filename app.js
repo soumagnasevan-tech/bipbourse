@@ -32,7 +32,7 @@ const PROFILS = {
 };
 let PID = "moi";
 const REGLAGES_DEFAUT = { capital: 20, mise: 10, frais: "fixe" };
-const VERSION_APPLI = 17;
+const VERSION_APPLI = 18;
 const NOTIF_DEFAUT = { achat: true, mouvement: true, brief: true, favori: true, calendrier: true, actu: true };
 const SEUIL_FAVORI = 3;
 const FRAIS_NOMS = { aucun: "Sans frais", fixe: "1 € par ordre", pct: "0,5 % (1,99 € minimum)" };
@@ -169,7 +169,7 @@ function demarrerDonnees() {
   ecoute(doc(db, "actus", "jour"), (s) => { D.actus = s.data() || null; rafraichir(); });
   ecoute(doc(db, "calendrier", "prochains"), (s) => { D.calendrier = s.data() || null; rafraichir(); });
   ecoute(doc(db, "briefing", PID), (s) => { D.briefing = s.data() || null; rafraichir(); });
-  ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; rafraichir(); });
+  ecoute(doc(db, "etat", "robot"), (s) => { D.etat = s.data() || null; finVerification(); rafraichir(); });
   ecoute(query(collection(db, "alertes"), orderBy("ts", "desc"), limit(150)), (s) => {
     D.alertes = s.docs.map((d) => d.data());
     // anciennes alertes sans mini-courbe : on lit la courbe dans les cours (30 plus récentes)
@@ -286,6 +286,9 @@ document.addEventListener("click", async (e) => {
     else if (a === "briefing-ecouter") ecouterBriefing();
     else if (a === "seuil-favori") fenetreSeuil(v);
     else if (a === "cal-tout") { etatUI.calTout = v === "1"; rendre(); }
+    else if (a === "verifier") await lancerVerification();
+    else if (a === "sauver-cle") await sauverCle();
+    else if (a === "oublier-cle") { localStorage.removeItem("bip-cle-github"); toast("Clé retirée de cet appareil."); rendre(); }
     else if (a === "actu-filtre") { etatUI.actuMiennes = v === "1"; rendre(); }
     else if (a === "evt") fenetreEvt(v, el.dataset.s, el.dataset.n, el.dataset.d);
     else if (a === "choisir-seuil") await choisirSeuil(v, Number(el.dataset.seuil));
@@ -415,7 +418,7 @@ PAGES.accueil = () => {
     <div class="cockpit-jauge">${h ? jauge(h.ph) : jauge(50)}
       <div class="jauge-texte">${h ? `<div class="jauge-emoji">${h.emoji}</div><div class="nom">${h.texte}</div><div class="petit gris">${h.ph} % des actions montent</div>` : `<div class="petit gris">Humeur du marché : en attente du robot</div>`}</div></div>
     <div class="cockpit-phrase"><div class="etiquette">🤖 En une phrase</div><p>${esc(phraseDuJour(m, achats.length, mouv.length))}</p>
-      <div class="petit gris">Dernière analyse : ${ilYa(D.etat?.derniere)}</div></div>
+      <div class="ligne-verif"><span class="petit gris">Dernière analyse : ${ilYa(D.etat?.derniere)}</span>${boutonVerifier()}</div></div>
   </div>`;
 
   // tuiles
@@ -743,6 +746,79 @@ function pageUneActu(id) {
   return html;
 }
 
+// ================================================================ « Vérifier maintenant » : lance le robot depuis l'appli
+// La clé GitHub reste sur CET appareil (localStorage) : elle n'est jamais envoyée dans Firebase.
+// Elle ne sert qu'à une chose : démarrer le robot de BipBourse (permission « Actions » sur ce seul dépôt).
+const DEPOT = "soumagnasevan-tech/bipbourse";
+const cleGithub = () => localStorage.getItem("bip-cle-github") || "";
+let verifDepuis = Number(sessionStorage.getItem("bip-verif") || 0);
+const verifEnCours = () => verifDepuis && Date.now() - verifDepuis < 8 * 60000 && !(msDe(D.etat?.derniere) > verifDepuis);
+function boutonVerifier(petit = true) {
+  if (verifEnCours()) return `<button class="btn ${petit ? "btn-petit" : ""} btn-verif encours" disabled><span class="tourne">↻</span> Le robot vérifie…</button>`;
+  return `<button class="btn ${petit ? "btn-petit" : ""} btn-verif" data-action="verifier">🔄 Vérifier maintenant</button>`;
+}
+async function lancerVerification() {
+  const cle = cleGithub();
+  if (!cle) {
+    ouvrirFenetre(`<h3>🔄 Vérifier maintenant</h3>
+      <p>Pour lancer le robot depuis ton téléphone, BipBourse a besoin d'une <b>clé GitHub</b> (une seule fois par appareil).</p>
+      <p class="petit gris">C'est GitHub qui fait tourner le robot : la clé permet juste à l'appli de lui dire « démarre ». Elle reste sur cet appareil.</p>
+      <div class="btn-groupe"><a class="btn btn-lime" href="#reglages" data-fermer>Ajouter ma clé</a><button class="btn" data-fermer>Plus tard</button></div>`);
+    return;
+  }
+  const r = await fetch(`https://api.github.com/repos/${DEPOT}/actions/workflows/robot.yml/dispatches`, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + cle, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: { mode: "force" } }),
+  });
+  if (r.status === 204) {
+    verifDepuis = Date.now();
+    sessionStorage.setItem("bip-verif", String(verifDepuis));
+    toast("🤖 C'est parti ! Le robot démarre sur GitHub.<br>Résultats dans 2 à 3 minutes.", 5000);
+    rendre();
+  } else if (r.status === 401) {
+    toast("🔑 Clé refusée ou expirée : refais-en une dans Réglages.", 6000);
+  } else if (r.status === 403 || r.status === 404) {
+    toast("🔑 La clé n'a pas le droit de lancer le robot (permission « Actions : lecture et écriture » sur bipbourse).", 7000);
+  } else {
+    toast(`❌ GitHub n'a pas répondu (${r.status}). Réessaie dans un moment.`);
+  }
+}
+function finVerification() {
+  if (verifDepuis && msDe(D.etat?.derniere) > verifDepuis) {
+    verifDepuis = 0;
+    sessionStorage.removeItem("bip-verif");
+    toast(`✅ Vérification terminée : ${D.etat?.nouvelles ? `${D.etat.nouvelles} nouvelle${D.etat.nouvelles > 1 ? "s" : ""} alerte${D.etat.nouvelles > 1 ? "s" : ""}` : "rien de nouveau"}.`, 5000);
+  }
+}
+function carteCleGithub() {
+  const cle = cleGithub();
+  return `<div class="carte"><h3>🔄 Bouton « Vérifier maintenant »</h3>
+    ${cle ? `<p class="lime">✅ Clé enregistrée sur cet appareil (…${esc(cle.slice(-4))}).</p>
+      <div class="btn-groupe">${boutonVerifier()}<button class="btn btn-petit" data-action="oublier-cle">Retirer la clé</button></div>`
+    : `<p>Ce bouton lance le robot tout de suite, sans attendre son prochain passage. Il faut une clé GitHub, à créer <b>une seule fois</b> :</p>
+      <ol class="etapes-cle">
+        <li>Ouvre <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">cette page de GitHub</a> (connecte-toi si besoin).</li>
+        <li><b>Token name</b> : écris <span class="mono">BipBourse</span>. <b>Expiration</b> : choisis 1 an (366 days).</li>
+        <li><b>Repository access</b> : « Only select repositories », puis choisis <span class="mono">bipbourse</span>.</li>
+        <li><b>Permissions</b> → <b>Actions</b> : choisis <b>Read and write</b>. Ne touche à rien d'autre.</li>
+        <li>En bas, <b>Generate token</b>, puis copie la clé (elle commence par <span class="mono">github_pat_</span>).</li>
+        <li>Colle-la ici :</li>
+      </ol>
+      <div class="btn-groupe"><input id="cle-github" class="champ" style="flex:1;min-width:180px" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="btn btn-lime" data-action="sauver-cle">Enregistrer</button></div>`}
+    <p class="petit gris" style="margin:10px 0 0">La clé reste sur cet appareil : elle n'est jamais envoyée dans Firebase. Elle ne peut que démarrer le robot de BipBourse.</p></div>`;
+}
+async function sauverCle() {
+  const v = ($("#cle-github")?.value || "").trim();
+  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(v)) { toast("Ça ne ressemble pas à une clé GitHub (elle commence par github_pat_)."); return; }
+  const r = await fetch(`https://api.github.com/repos/${DEPOT}/actions/workflows/robot.yml`, { headers: { Authorization: "Bearer " + v, Accept: "application/vnd.github+json" } });
+  if (!r.ok) { toast(`🔑 GitHub refuse cette clé (${r.status}). Vérifie qu'elle donne accès au dépôt bipbourse.`, 6000); return; }
+  localStorage.setItem("bip-cle-github", v);
+  toast("✅ Clé enregistrée. Tu peux lancer une vérification !");
+  rendre();
+}
+
 // ================================================================ PAGE : Alertes
 PAGES.alertes = () => {
   const f = etatUI.filtre;
@@ -750,6 +826,7 @@ PAGES.alertes = () => {
   const nbAchat = D.alertes.filter((a) => a.type === "achat" && a.date === aujourdhui()).length;
   let html = `<h1 class="titre-page">Alertes</h1>
     <p class="sous-titre">${nbAchat ? `<b class="lime">${nbAchat} achat${nbAchat > 1 ? "s" : ""} possible${nbAchat > 1 ? "s" : ""} aujourd'hui.</b> ` : ""}Le robot regarde toutes les 30 minutes pendant la séance. Dernière analyse : ${ilYa(D.etat?.derniere)}.</p>
+    <div style="margin:-6px 0 14px">${boutonVerifier()}</div>
     <div class="btn-groupe" style="margin-bottom:14px">
       ${[["tout", "Toutes"], ["achat", "🟢 Achats"], ["mouvement", "🟡 Gros mouvements"]].map(([k, t]) => `<button class="btn btn-petit ${f === k ? "actif" : ""}" data-action="filtre-alertes" data-v="${k}">${t}</button>`).join("")}
     </div>`;
@@ -1552,7 +1629,8 @@ PAGES.reglages = () => {
     <div class="carte"><h3>🤖 Le robot</h3>
       <div class="ligne"><span class="gris">Dernière analyse</span><span>${ilYa(D.etat?.derniere)}</span></div>
       <div class="ligne"><span class="gris">Actions lues</span><span class="chiffre">${D.etat ? `${D.etat.lisibles}/${D.etat.total}` : "—"}</span></div>
-      <p class="texte-aide">Il tourne tout seul sur GitHub, toutes les 30 minutes du lundi au vendredi de 9 h à 17 h 45, et une fois le soir pour les actions américaines. GitHub peut avoir quelques minutes de retard.</p></div>
+      <p class="texte-aide">Il tourne tout seul sur GitHub, toutes les 30 minutes du lundi au vendredi de 9 h à 17 h 45, et une fois le soir pour les actions américaines. GitHub peut avoir du retard : le bouton « Vérifier maintenant » le lance tout de suite.</p></div>
+    ${carteCleGithub()}
     <div class="carte"><h3>ℹ️ À savoir</h3>
       <p class="texte-aide">BipBourse analyse seulement : il n'achète rien, ne se connecte à aucun courtier et n'utilise jamais d'argent réel. Les cours gratuits ont environ 15 minutes de retard. Ce n'est pas un conseil en investissement.</p></div>
     <div class="carte"><button class="btn btn-rouge" data-action="deconnexion">Se déconnecter</button></div>`;

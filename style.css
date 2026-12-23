@@ -625,3 +625,11 @@ body, .contenu, .carte, .menu, .entete { transition: background-color .4s ease, 
 .actu-grand-titre { font-size: 21px; line-height: 1.3; margin: 6px 0 14px; }
 .explique-actu { border-color: #4a3d16; background: linear-gradient(180deg, rgba(255, 181, 71, .08), var(--panel) 60%); }
 .effet-fleche { font-size: 22px; width: 28px; text-align: center; font-weight: 800; }
+
+/* ---------- vérifier maintenant ---------- */
+.ligne-verif { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.btn-verif.encours { opacity: .8; }
+.tourne { display: inline-block; animation: tourne 1s linear infinite; }
+@keyframes tourne { to { transform: rotate(360deg); } }
+.etapes-cle { padding-left: 20px; line-height: 1.5; }
+.etapes-cle li { margin: 4px 0; }
